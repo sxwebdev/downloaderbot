@@ -342,12 +342,3 @@ func doGQLRequest(ctx context.Context, sess *igSession, code string) (*models.Me
 
 	return resp, nil
 }
-
-// ExtractShortcodeFromLink will extract the media shortcode from a URL link or path
-func ExtractShortcodeFromLink(link string) (string, error) {
-	values := regexp.MustCompile(`(p|tv|reel|reels\/videos)\/([A-Za-z0-9-_]+)`).FindStringSubmatch(link)
-	if len(values) != 3 {
-		return "", errors.New("couldn't extract the media shortcode from the link")
-	}
-	return values[2], nil
-}
