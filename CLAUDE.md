@@ -86,7 +86,9 @@ Four registration groups:
   server-rendered document, which Instagram serves to plain HTTP when the request carries a full
   browser navigation `Accept` (a bare `text/html` gets a page without media). This is ~6x faster
   than rendering in the CPU-limited pod; `instagram_fetches_total{method}` shows how often the
-  browser fallback is still needed.
+  browser fallback is still needed. App share links (`/share/<id>`) carry no shortcode:
+  `ExtractShortcodeFromLink` returns `ErrShareLink` and `ShareResolver` reads the post from the
+  redirect Instagram answers with (browser fallback again).
 - `youtube` — `kkdai/youtube`; returns one item per quality/format rather than a single file.
 - `tiktok` — custom, browser-based. **Deliberately not mapped in the lux host table** — lux's
   TikTok extractor is blocked by anti-bot.
