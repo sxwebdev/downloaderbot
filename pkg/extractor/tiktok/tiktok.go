@@ -8,14 +8,16 @@ import (
 	"github.com/sxwebdev/downloaderbot/pkg/tiktok"
 )
 
-// Extractor implements the extractor.Extractor interface for TikTok using a
-// real headless browser (pkg/tiktok), which bypasses TikTok's anti-bot where
-// the lux-based extractor fails.
-type Extractor struct{}
+// Extractor implements the extractor.Extractor interface for TikTok with
+// pkg/tiktok: the server-rendered post page over plain HTTP, the headless
+// browser as the fallback past anti-bot, where the lux-based extractor fails.
+type Extractor struct {
+	client *tiktok.Client
+}
 
 // New creates a new TikTok extractor.
 func New() *Extractor {
-	return &Extractor{}
+	return &Extractor{client: tiktok.New()}
 }
 
 // Name returns the extractor name.
@@ -31,9 +33,9 @@ func (e *Extractor) Hosts() []string {
 
 // Extract extracts media from a TikTok URL.
 func (e *Extractor) Extract(ctx context.Context, url string) (*models.Media, error) {
-	media, err := tiktok.GetVideo(ctx, url)
+	media, err := e.client.GetMedia(ctx, url)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get tiktok video: %w", err)
+		return nil, fmt.Errorf("failed to get tiktok media: %w", err)
 	}
 
 	media.RequestUrl = url

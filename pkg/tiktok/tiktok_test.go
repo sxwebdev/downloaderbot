@@ -10,7 +10,7 @@ import (
 	"github.com/sxwebdev/downloaderbot/pkg/tiktok"
 )
 
-func TestGetVideo(t *testing.T) {
+func TestGetMedia(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
@@ -23,12 +23,13 @@ func TestGetVideo(t *testing.T) {
 	}
 
 	t.Cleanup(func() { _ = browser.Default().Close() })
+	client := tiktok.New()
 
 	for _, link := range links {
 		t.Run(link, func(t *testing.T) {
-			media, err := tiktok.GetVideo(t.Context(), link)
+			media, err := client.GetMedia(t.Context(), link)
 			if err != nil {
-				t.Fatalf("GetVideo: %v", err)
+				t.Fatalf("GetMedia: %v", err)
 			}
 			if len(media.Items) == 0 || media.Items[0].Url == "" {
 				t.Fatalf("no media: %+v", media)

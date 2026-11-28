@@ -90,8 +90,14 @@ Four registration groups:
   `ExtractShortcodeFromLink` returns `ErrShareLink` and `ShareResolver` reads the post from the
   redirect Instagram answers with (browser fallback again).
 - `youtube` — `kkdai/youtube`; returns one item per quality/format rather than a single file.
-- `tiktok` — custom, browser-based. **Deliberately not mapped in the lux host table** — lux's
-  TikTok extractor is blocked by anti-bot.
+- `tiktok` — custom: the post page over plain HTTP (a fresh cookie jar per fetch; its cookies are
+  the visit cookies the video CDN demands), headless browser as the fallback;
+  `tiktok_fetches_total{method}` shows how often the browser is still needed. The post is read
+  from the `__UNIVERSAL_DATA_FOR_REHYDRATION__` JSON (`webapp.video-detail`). Photo posts render
+  no post data on `/@user/photo/<id>`, so the same id is fetched under `/video/<id>`. A non-zero
+  `statusCode` (region lock, deleted), an age-restricted or ad item without a file is
+  `models.ErrMediaUnavailable`: no browser fallback, and `fetchMedia` does not retry it.
+  **Deliberately not mapped in the lux host table** — lux's TikTok extractor is blocked by anti-bot.
 - `lux` — one `lux.Extractor` per site, built from the `hostToSite` map. Adding a lux-backed site
   = add the blank import, the `hostToSite` entry, and the `siteToSource` entry.
 
@@ -112,8 +118,8 @@ predicates must match a _value-bearing_ pattern (reuse the extraction regex), no
 TikTok short links render an interstitial containing `"playAddr":""`, and Instagram pages mention
 the keys before hydration. Both would otherwise yield an unparsable snapshot.
 
-Extraction itself is regex-over-embedded-JSON (`pkg/instagram/browser.go`, `pkg/tiktok`), not DOM
-queries. `pkg/instagram/browser.go` has non-obvious invariants worth preserving: a post page also
+Extraction itself reads the embedded JSON (regexes in `pkg/instagram/browser.go`, a decoded
+struct in `pkg/tiktok/page.go`), not DOM queries. `pkg/instagram/browser.go` has non-obvious invariants worth preserving: a post page also
 embeds _other_ posts (suggested reels), so the caption is anchored to the requested shortcode
 rather than taken from the first `"caption"` on the page; and dimension pairs are parsed
 order-agnostically because reels emit `original_height` before `original_width` (getting this
