@@ -149,6 +149,14 @@ Two recurring gotchas encoded here: media over `maxFileSize` (50MB) falls back t
 message in both chat and inline; and captions are arbitrary user text sent **without**
 `ModeMarkdown` — an unbalanced `*` or `[` makes Telegram reject the whole message with a 400.
 
+Chat delivery (`deliver.go`): for sources in `urlDeliverySources` (Instagram) media goes **by
+URL** — Telegram fetches the CDN file itself, so the bot neither downloads nor re-uploads it — when
+`DirectURL` works and a HEAD reports a size within the Bot API URL limits (20MB, photos 5MB). An
+unknown size, a bigger file or a failed URL send falls back to the upload path;
+`telegram_url_deliveries_total{outcome}` shows how often. Title + caption ride on the (first)
+media message when they fit 1024 UTF-16 units, otherwise they follow as a separate message. While a
+chat link is processed, `keepChatAction` keeps "sending video…" up.
+
 Rate limiting is in-memory, 10 requests/minute per chat ID (`internal/limiter`, `ulule/limiter`).
 
 ## Notable decisions

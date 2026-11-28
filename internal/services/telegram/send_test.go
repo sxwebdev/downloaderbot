@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	appmetrics "github.com/sxwebdev/downloaderbot/internal/metrics"
 	"github.com/sxwebdev/downloaderbot/internal/models"
+	"gopkg.in/telebot.v3"
 )
 
 // TestVideoFromItem guards the second half of the reported bug: a reel the bot
@@ -40,7 +41,7 @@ func TestVideoFromItem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			video := videoFromItem(tc.item, strings.NewReader("payload"))
+			video := videoFromItem(tc.item, telebot.FromReader(strings.NewReader("payload")))
 
 			if video.Duration != tc.item.Duration {
 				t.Errorf("Duration = %d, want %d — Telegram shows no length without it",
@@ -77,8 +78,8 @@ func TestVideoFromItem_MatchesAcrossPaths(t *testing.T) {
 		MimeType: "video/mp4",
 	}
 
-	single := videoFromItem(item, strings.NewReader("a"))
-	album := videoFromItem(item, strings.NewReader("b"))
+	single := videoFromItem(item, telebot.FromReader(strings.NewReader("a")))
+	album := videoFromItem(item, telebot.FromReader(strings.NewReader("b")))
 
 	if single.Duration != album.Duration ||
 		single.Streaming != album.Streaming ||
@@ -105,7 +106,7 @@ func TestGenerateAlbumTracksCompletedDownloads(t *testing.T) {
 		source, appmetrics.OutcomeSuccess, appmetrics.ReasonNone,
 	))
 
-	album, err := generateAlbumFromMedia(t.Context(), loader, source, items)
+	album, err := generateAlbumFromMedia(t.Context(), loader, source, items, "")
 	if err != nil {
 		t.Fatalf("generateAlbumFromMedia: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestGenerateAlbumTracksOpenFailure(t *testing.T) {
 	_, err := generateAlbumFromMedia(t.Context(), &fakeLoader{openErr: openErr}, source, []*models.MediaItem{{
 		Type: models.MediaTypePhoto,
 		Url:  "https://cdn.example/1.jpg",
-	}})
+	}}, "")
 	if !errors.Is(err, openErr) {
 		t.Fatalf("generateAlbumFromMedia error = %v, want %v", err, openErr)
 	}

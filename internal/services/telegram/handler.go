@@ -314,6 +314,9 @@ func (s *handler) processLink(tgCtx telebot.Context, link string) (processStats,
 
 	observeActiveUser(tgCtx)
 
+	stopAction := s.keepChatAction(tgCtx.Chat(), chatActionFor(linkInfo.MediaSource))
+	defer stopAction()
+
 	data, stats, err := s.fetchMedia(ctx, linkInfo, 3, 2*time.Second)
 	if err != nil {
 		return stats, err
@@ -526,23 +529,23 @@ func (s *handler) processYoutube(tgCtx telebot.Context, data *models.Media) erro
 
 // processGenericMedia handles media from all sources (Instagram, TikTok, Twitter, etc.)
 func (s *handler) processGenericMedia(ctx context.Context, tgCtx telebot.Context, data *models.Media) error {
-	if err := s.sendMediaContent(ctx, tgCtx, data); err != nil {
+	// The title and caption are arbitrary user text and must NOT be parsed as
+	// Markdown — stray/unbalanced markup (a lone `*`, `_`, `[`, ...) makes
+	// Telegram reject the message with a 400 entity-parse error, so they go as
+	// plain text. A text that fits a media caption rides on the media itself:
+	// one message, which arrives complete, instead of two.
+	captionText := mediaCaption(data)
+	onMedia := ""
+	if fitsMediaCaption(captionText) {
+		onMedia = captionText
+	}
+
+	captionSent, err := s.sendMediaContent(ctx, tgCtx, data, onMedia)
+	if err != nil {
 		return fmt.Errorf("couldn't send the content: %w", err)
 	}
 
-	// Send title and caption if available. The caption is arbitrary user text
-	// and must NOT be parsed as Markdown — stray/unbalanced markup (a lone `*`,
-	// `_`, `[`, ...) makes Telegram reject the message with a 400 entity-parse
-	// error, so it is sent as plain text.
-	var captionText string
-	if data.Title != "" {
-		captionText = data.Title + "\n\n"
-	}
-	if data.Caption != "" {
-		captionText += data.Caption
-	}
-
-	if captionText != "" {
+	if captionText != "" && !captionSent {
 		if err := retry.New().Do(func() error {
 			_, err := s.bot.Reply(tgCtx.Message(), captionText)
 			return err
@@ -633,16 +636,17 @@ func (s *handler) replyTooLarge(tgCtx telebot.Context, sourceURL string) error {
 	return nil
 }
 
-// videoFromItem builds the video upload for a media item, shared by the single
-// video and the album paths so both describe the file the same way.
+// videoFromItem builds the video message for a media item, shared by the single
+// video and the album paths, uploaded or sent by URL, so all describe the file
+// the same way.
 //
 // Telegram never probes a file a bot uploads: whatever it is not told stays
 // unknown to the clients. Without Duration the video renders with no length
 // until the user has downloaded the whole thing, and without Streaming it cannot
 // start playing before that either.
-func videoFromItem(item *models.MediaItem, body io.Reader) *telebot.Video {
+func videoFromItem(item *models.MediaItem, file telebot.File) *telebot.Video {
 	return &telebot.Video{
-		File:      telebot.FromReader(body),
+		File:      file,
 		Width:     item.Width,
 		Height:    item.Height,
 		MIME:      item.MimeType,
@@ -651,27 +655,65 @@ func videoFromItem(item *models.MediaItem, body io.Reader) *telebot.Video {
 	}
 }
 
-func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, data *models.Media) error {
+// mediaMessage is a message that can be sent on its own or as an album part.
+type mediaMessage interface {
+	telebot.Sendable
+	telebot.Inputtable
+}
+
+// messageFromItem builds the message for a video or photo item with caption, or
+// nil for any other item type.
+func messageFromItem(item *models.MediaItem, file telebot.File, caption string) mediaMessage {
+	switch {
+	case item.Type.IsVideo():
+		v := videoFromItem(item, file)
+		v.Caption = caption
+		return v
+	case item.Type.IsPhoto():
+		return &telebot.Photo{File: file, Width: item.Width, Height: item.Height, Caption: caption}
+	default:
+		return nil
+	}
+}
+
+// sendMediaContent delivers the media, putting caption on the (first) message.
+// captionSent reports whether caption went out with it; when the media is
+// replaced by a too-large notice it did not.
+func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, data *models.Media, caption string) (captionSent bool, err error) {
 	source := string(data.Source)
+	chat := tgCtx.Message().Chat
+
 	if len(data.Items) == 1 {
 		mediaItem := data.Items[0]
+		kind := string(mediaItem.Type)
 
 		if mediaItem.ContentLength > maxFileSize {
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return s.replyTooLarge(tgCtx, mediaItem.Url)
+			return false, s.replyTooLarge(tgCtx, mediaItem.Url)
+		}
+
+		if u := s.urlFor(ctx, data.Source, mediaItem); u != "" {
+			if msg := messageFromItem(mediaItem, telebot.FromURL(u), caption); msg != nil {
+				_, err := s.bot.Send(chat, msg)
+				metrics.ObserveURLDelivery(source, kind, err)
+				if err == nil {
+					return caption != "", nil
+				}
+				s.logger.Warnw("telegram could not fetch the media by url, uploading it", "source", source, "kind", kind, "error", err)
+			}
 		}
 
 		content, err := s.loader.Open(ctx, mediaItem)
 		if err != nil {
 			metrics.ObserveDownloadFailure(source, metrics.ReasonOpen)
-			return err
+			return false, err
 		}
 
 		// Open reports the real size from the response header — recheck before streaming
 		if content.ContentLength > maxFileSize {
 			_ = content.Body.Close()
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return s.replyTooLarge(tgCtx, mediaItem.Url)
+			return false, s.replyTooLarge(tgCtx, mediaItem.Url)
 		}
 
 		body := metrics.TrackDownload(source, content.Body)
@@ -681,57 +723,56 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 			metrics.MediaSizeBytes.Observe(float64(content.ContentLength))
 		}
 
-		// handle video
-		if mediaItem.Type.IsVideo() {
-			sendErr := retry.New().Do(func() error {
-				_, err := s.bot.Send(tgCtx.Message().Chat, videoFromItem(mediaItem, body))
-				return err
-			})
-			metrics.ObserveTelegramDelivery(source, "video", sendErr)
-			if sendErr != nil {
-				return fmt.Errorf("couldn't send the single video: %w", sendErr)
-			}
+		msg := messageFromItem(mediaItem, telebot.FromReader(body), caption)
+		if msg == nil {
+			return false, nil
 		}
-
-		// handle photo
-		if mediaItem.Type.IsPhoto() {
-			sendErr := retry.New().Do(func() error {
-				_, err := s.bot.Send(tgCtx.Message().Chat, &telebot.Photo{
-					File:   telebot.FromReader(body),
-					Width:  mediaItem.Width,
-					Height: mediaItem.Height,
-				})
-				return err
-			})
-			metrics.ObserveTelegramDelivery(source, "photo", sendErr)
-			if sendErr != nil {
-				return fmt.Errorf("couldn't send the single photo: %w", sendErr)
-			}
+		sendErr := retry.New().Do(func() error {
+			_, err := s.bot.Send(chat, msg)
+			return err
+		})
+		metrics.ObserveTelegramDelivery(source, kind, sendErr)
+		if sendErr != nil {
+			return false, fmt.Errorf("couldn't send the single %s: %w", kind, sendErr)
 		}
-
-		return nil
+		return caption != "", nil
 	}
 
+	first := true
 	for chunk := range slices.Chunk(data.Items, 10) {
-		album, err := generateAlbumFromMedia(ctx, s.loader, source, chunk)
+		chunkCaption := ""
+		if first {
+			chunkCaption, first = caption, false
+		}
+
+		if album := s.urlAlbum(ctx, data.Source, chunk, chunkCaption); album != nil {
+			_, err := s.bot.SendAlbum(chat, album)
+			metrics.ObserveURLDelivery(source, "album", err)
+			if err == nil {
+				continue
+			}
+			s.logger.Warnw("telegram could not fetch the album by url, uploading it", "source", source, "error", err)
+		}
+
+		album, err := generateAlbumFromMedia(ctx, s.loader, source, chunk, chunkCaption)
 		if err != nil {
-			return fmt.Errorf("couldn't generate the album: %w", err)
+			return false, fmt.Errorf("couldn't generate the album: %w", err)
 		}
 
 		sendErr := retry.New().Do(func() error {
-			_, err := s.bot.SendAlbum(tgCtx.Message().Chat, album)
+			_, err := s.bot.SendAlbum(chat, album)
 			return err
 		})
 		metrics.ObserveTelegramDelivery(source, "album", sendErr)
 		if sendErr != nil {
-			return fmt.Errorf("couldn't send the album: %w", sendErr)
+			return false, fmt.Errorf("couldn't send the album: %w", sendErr)
 		}
 	}
 
-	return nil
+	return caption != "", nil
 }
 
-func generateAlbumFromMedia(ctx context.Context, loader media.Loader, source string, items []*models.MediaItem) (telebot.Album, error) {
+func generateAlbumFromMedia(ctx context.Context, loader media.Loader, source string, items []*models.MediaItem, caption string) (telebot.Album, error) {
 	album := util.NewSliceWithLength[telebot.Inputtable](len(items))
 
 	eg := errgroup.Group{}
@@ -760,13 +801,19 @@ func generateAlbumFromMedia(ctx context.Context, loader media.Loader, source str
 			}
 			buf := bytes.NewReader(data)
 
+			itemCaption := ""
+			if idx == 0 {
+				itemCaption = caption
+			}
 			if item.Type.IsVideo() {
-				album.AddToIndex(idx, videoFromItem(item, buf))
+				album.AddToIndex(idx, messageFromItem(item, telebot.FromReader(buf), itemCaption))
 			} else {
+				// Anything that is not a video goes as a photo, as before.
 				album.AddToIndex(idx, &telebot.Photo{
-					File:   telebot.FromReader(buf),
-					Width:  item.Width,
-					Height: item.Height,
+					File:    telebot.FromReader(buf),
+					Width:   item.Width,
+					Height:  item.Height,
+					Caption: itemCaption,
 				})
 			}
 
