@@ -26,17 +26,21 @@ type apiCall struct {
 	multipart bool              // the bot uploaded bytes
 	fields    map[string]string // JSON params or multipart text fields
 	files     []string          // multipart file field names
+	sizes     map[string]int    // multipart file sizes by field name
 }
 
-// fakeBotAPI records Bot API calls and answers them.
+// fakeBotAPI records Bot API calls and answers them. failFirst[method] makes
+// that many first calls of method fail with a server error, after the request
+// body has been read.
 type fakeBotAPI struct {
-	mu    sync.Mutex
-	calls []apiCall
+	mu        sync.Mutex
+	calls     []apiCall
+	failFirst map[string]int
 }
 
 func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-	call := apiCall{method: method, fields: map[string]string{}}
+	call := apiCall{method: method, fields: map[string]string{}, sizes: map[string]int{}}
 
 	mt, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mt == "multipart/form-data" {
@@ -51,16 +55,32 @@ func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// telebot names no file, so look for the filename parameter itself.
 			if strings.Contains(part.Header.Get("Content-Disposition"), "filename=") {
 				call.files = append(call.files, part.FormName())
+				call.sizes[part.FormName()] = len(data)
 			} else {
 				call.fields[part.FormName()] = string(data)
 			}
 		}
 	} else {
-		_ = json.NewDecoder(r.Body).Decode(&call.fields)
+		// Params are mostly strings; arrays and objects (inline results) are
+		// kept as their JSON.
+		var raw map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		for k, v := range raw {
+			var str string
+			if json.Unmarshal(v, &str) == nil {
+				call.fields[k] = str
+			} else {
+				call.fields[k] = string(v)
+			}
+		}
 	}
 
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
+	fail := f.failFirst[method] > 0
+	if fail {
+		f.failFirst[method]--
+	}
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -69,7 +89,9 @@ func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	msg := `{"message_id":1,"date":0,"chat":{"id":42,"type":"private"},` +
 		`"video":{"file_id":"v","width":1,"height":1,"duration":1},"photo":[{"file_id":"p","width":1,"height":1}]}`
 	switch {
-	case method == "sendChatAction":
+	case fail:
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`)
+	case method == "sendChatAction", method == "answerInlineQuery":
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	case method == "sendMediaGroup":
 		// One message per album item: telebot copies each back by index.
@@ -329,6 +351,49 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 	})
 }
 
+func TestProcessGenericMedia_Retries(t *testing.T) {
+	t.Parallel()
+
+	t.Run("album retry re-sends the whole files", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{failFirst: map[string]int{"sendMediaGroup": 1}}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
+
+		data := &models.Media{Source: models.MediaSourceInstagram, Items: []*models.MediaItem{
+			reel(), {Type: models.MediaTypePhoto, Url: photoURL},
+		}}
+		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
+			t.Fatalf("processGenericMedia: %v", err)
+		}
+		calls := api.mediaCalls()
+		if len(calls) != 2 {
+			t.Fatalf("calls = %d, want the failed album and its retry", len(calls))
+		}
+		for name, size := range calls[1].sizes {
+			if want := len("bytes of " + map[string]string{"0": reelURL, "1": photoURL}[name]); size != want {
+				t.Errorf("retry file %s = %d bytes, want %d", name, size, want)
+			}
+		}
+		if len(calls[1].sizes) != 2 {
+			t.Errorf("retry files = %v, want both", calls[1].sizes)
+		}
+	})
+
+	t.Run("consumed single upload is not retried empty", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{failFirst: map[string]int{"sendVideo": 1}}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
+
+		data := &models.Media{Source: models.MediaSourceInstagram, Items: []*models.MediaItem{reel()}}
+		if err := h.processGenericMedia(t.Context(), c, data); err == nil {
+			t.Fatal("processGenericMedia succeeded, want the upload error")
+		}
+		if calls := api.mediaCalls(); len(calls) != 1 {
+			t.Fatalf("calls = %+v, want a single attempt: its body was consumed", calls)
+		}
+	})
+}
+
 func TestPickRendition(t *testing.T) {
 	t.Parallel()
 
@@ -389,23 +454,33 @@ func TestProcessGenericMedia_Renditions(t *testing.T) {
 		}
 	})
 
-	t.Run("too large ip-bound rendition links the post, not the file", func(t *testing.T) {
+	t.Run("too large ip-bound rendition names size and quality without a link", func(t *testing.T) {
 		t.Parallel()
 		api := &fakeBotAPI{}
 		h, c := newDeliveryHandler(t, api, &sizedLoader{})
 
 		post := "https://rt.pornhub.com/view_video.php?viewkey=6acaf92c28373"
-		file := "https://ev.phncdn.example/720.mp4?ip=1.2.3.4&ipa=1"
-		data := &models.Media{Source: models.MediaSourcePornhub, RequestUrl: post, Items: []*models.MediaItem{{
-			Type: models.MediaTypeVideo, Quality: "720", Url: file, ContentLength: 214 * mb,
-			DownloadHeaders: map[string]string{"User-Agent": "x"},
-		}}}
+		file := "https://ev.phncdn.example/240.mp4?ip=1.2.3.4&ipa=1"
+		data := &models.Media{Source: models.MediaSourcePornhub, RequestUrl: post, Items: []*models.MediaItem{
+			{Type: models.MediaTypeVideo, Quality: "720", Url: "https://ev.phncdn.example/720.mp4", ContentLength: 214 * mb, DownloadHeaders: map[string]string{"User-Agent": "x"}},
+			{Type: models.MediaTypeVideo, Quality: "240", Url: file, ContentLength: 57 * mb, DownloadHeaders: map[string]string{"User-Agent": "x"}},
+		}}
 		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
 			t.Fatalf("processGenericMedia: %v", err)
 		}
 		calls := api.mediaCalls()
-		if len(calls) != 1 || !strings.Contains(calls[0].fields["text"], post) || strings.Contains(calls[0].fields["text"], file) {
-			t.Fatalf("calls = %+v, want the too-large notice linking the post", calls)
+		if len(calls) != 1 || calls[0].method != "sendMessage" {
+			t.Fatalf("calls = %+v, want one notice", calls)
+		}
+		text := calls[0].fields["text"]
+		for _, want := range []string{"57.0MB", "240p", "50MB", "can't be sent"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("text = %q, want it to mention %q", text, want)
+			}
+		}
+		// Neither the post the user sent nor the IP-bound file: neither is a download.
+		if strings.Contains(text, "http") || calls[0].fields["parse_mode"] != "" {
+			t.Errorf("text = %q (parse_mode %q), want no link and no Markdown", text, calls[0].fields["parse_mode"])
 		}
 	})
 
@@ -424,6 +499,53 @@ func TestProcessGenericMedia_Renditions(t *testing.T) {
 			t.Fatalf("calls = %+v, want the notice linking the file", calls)
 		}
 	})
+}
+
+func TestTooLargeNotice(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		item     *models.MediaItem
+		size     int64
+		fileURL  string
+		want     []string
+		notWant  []string
+		markdown bool
+	}{
+		{
+			name: "public file with size", item: &models.MediaItem{Type: models.MediaTypeVideo}, size: 60 * mb,
+			fileURL: reelURL, want: []string{"the video is 60.0MB.", "up to 50MB", "[here](" + reelURL + ")"}, markdown: true,
+		},
+		{
+			name: "no public file", item: &models.MediaItem{Type: models.MediaTypeVideo, Quality: "240"}, size: 57*mb + mb/3,
+			want: []string{"the video is 57.3MB (240p).", "can't be sent here"}, notWant: []string{"here]", "http"},
+		},
+		{
+			name: "named quality kept", item: &models.MediaItem{Type: models.MediaTypeVideo, Quality: "hd"}, size: 70 * mb,
+			want: []string{"(hd)"},
+		},
+		{
+			name: "unknown size", item: &models.MediaItem{Type: models.MediaTypePhoto}, size: -1,
+			want: []string{"the photo is larger than 50MB"},
+		},
+	}
+	for _, tc := range tests {
+		text, markdown := tooLargeNotice(tc.item, tc.size, tc.fileURL)
+		if markdown != tc.markdown {
+			t.Errorf("%s: markdown = %v, want %v", tc.name, markdown, tc.markdown)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s: text = %q, want %q", tc.name, text, w)
+			}
+		}
+		for _, w := range tc.notWant {
+			if strings.Contains(text, w) {
+				t.Errorf("%s: text = %q, must not contain %q", tc.name, text, w)
+			}
+		}
+	}
 }
 
 func TestFitsMediaCaption(t *testing.T) {

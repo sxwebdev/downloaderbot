@@ -624,15 +624,21 @@ func tooLargeResult(sourceURL string, limit int64) telebot.Result {
 	return result
 }
 
-func (s *handler) replyTooLarge(tgCtx telebot.Context, sourceURL string) error {
-	text := tooLargeText(sourceURL, maxFileSize)
+func (s *handler) replyTooLarge(tgCtx telebot.Context, item *models.MediaItem, size int64) error {
+	fileURL, _ := s.loader.DirectURL(item)
+	text, markdown := tooLargeNotice(item, size, fileURL)
+
+	var opts []any
+	if markdown {
+		opts = append(opts, telebot.ModeMarkdown)
+	}
 	if err := retry.New().Do(func() error {
-		_, err := s.bot.Reply(tgCtx.Message(), text, telebot.ModeMarkdown)
+		_, err := s.bot.Reply(tgCtx.Message(), text, opts...)
 		return err
 	}); err != nil {
-		s.logger.Warnf("reply too-large markdown failed, falling back to plain reply: %v", err)
+		s.logger.Warnf("reply too-large failed, falling back to plain reply: %v", err)
 		if _, fallbackErr := s.bot.Reply(tgCtx.Message(), "file is larger than 50MB, telegram bots can't send it"); fallbackErr != nil {
-			return fmt.Errorf("reply too-large failed: %w (after markdown error: %v)", fallbackErr, err)
+			return fmt.Errorf("reply too-large failed: %w (after error: %v)", fallbackErr, err)
 		}
 	}
 	return nil
@@ -690,7 +696,7 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 
 		if mediaItem.ContentLength > maxFileSize {
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return false, s.replyTooLarge(tgCtx, s.tooLargeLink(data, mediaItem))
+			return false, s.replyTooLarge(tgCtx, mediaItem, mediaItem.ContentLength)
 		}
 
 		content, err := s.loader.Open(ctx, mediaItem)
@@ -703,7 +709,7 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 		if content.ContentLength > maxFileSize {
 			_ = content.Body.Close()
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return false, s.replyTooLarge(tgCtx, s.tooLargeLink(data, mediaItem))
+			return false, s.replyTooLarge(tgCtx, mediaItem, content.ContentLength)
 		}
 
 		body := metrics.TrackDownload(source, content.Body)
@@ -713,12 +719,19 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 			metrics.MediaSizeBytes.Observe(float64(content.ContentLength))
 		}
 
-		msg := messageFromItem(mediaItem, telebot.FromReader(body), caption)
+		// The body is a stream: once an attempt has read from it, a retry would
+		// upload the remainder (or nothing) as the file. Retry only attempts
+		// that failed before reading any of it.
+		counted := &countingReader{r: body}
+		msg := messageFromItem(mediaItem, telebot.FromReader(counted), caption)
 		if msg == nil {
 			return false, nil
 		}
 		sendErr := retry.New().Do(func() error {
 			_, err := s.bot.Send(chat, msg)
+			if err != nil && counted.n > 0 {
+				return fmt.Errorf("%w: %w", retry.ErrExit, err)
+			}
 			return err
 		})
 		metrics.ObserveTelegramDelivery(source, kind, sendErr)
@@ -741,6 +754,9 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 		}
 
 		sendErr := retry.New().Do(func() error {
+			// A failed attempt may have read the buffers; without a rewind the
+			// retry uploads empty files ("file must be non-empty").
+			rewindAlbum(album)
 			_, err := s.bot.SendAlbum(chat, album)
 			return err
 		})

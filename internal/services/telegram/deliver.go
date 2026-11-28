@@ -2,6 +2,9 @@ package telegram
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -67,14 +70,69 @@ func pickRendition(items []*models.MediaItem) []*models.MediaItem {
 	return items[:1]
 }
 
-// tooLargeLink is where the too-large notice sends the user: the media URL when
-// anyone can open it, else the post itself. A URL that needs download headers
-// or is signed for the server's IP (Pornhub) would only fail for the user.
-func (s *handler) tooLargeLink(data *models.Media, item *models.MediaItem) string {
-	if u, ok := s.loader.DirectURL(item); ok {
-		return u
+// tooLargeNotice is the chat reply for media over the upload limit. It names the
+// size and quality when known, and links the file only when anyone can download
+// it (fileURL non-empty). It used to fall back to the link the user had sent:
+// for a file signed for the server's IP (Pornhub) the "download it from here"
+// link only reopened the same page. markdown reports whether the text carries a
+// Markdown link.
+func tooLargeNotice(item *models.MediaItem, size int64, fileURL string) (text string, markdown bool) {
+	kind := "file"
+	switch {
+	case item.Type.IsVideo():
+		kind = "video"
+	case item.Type.IsPhoto():
+		kind = "photo"
 	}
-	return data.RequestUrl
+
+	var b strings.Builder
+	if size > 0 {
+		fmt.Fprintf(&b, "the %s is %.1fMB", kind, float64(size)/(1024*1024))
+		if item.Quality != "" {
+			fmt.Fprintf(&b, " (%s)", qualityLabel(item.Quality))
+		}
+	} else {
+		fmt.Fprintf(&b, "the %s is larger than %dMB", kind, maxFileSize/(1024*1024))
+	}
+	fmt.Fprintf(&b, ".\ntelegram allows bots to send files up to %dMB", maxFileSize/(1024*1024))
+
+	if fileURL == "" {
+		b.WriteString(", so it can't be sent here")
+		return b.String(), false
+	}
+	fmt.Fprintf(&b, "\nyou can download it [here](%s)", fileURL)
+	return b.String(), true
+}
+
+// qualityLabel renders a bare height ("240") as "240p".
+func qualityLabel(q string) string {
+	if q != "" && strings.Trim(q, "0123456789") == "" {
+		return q + "p"
+	}
+	return q
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// rewindAlbum seeks every buffered album file back to its start.
+func rewindAlbum(album telebot.Album) {
+	for _, m := range album {
+		if f := m.MediaFile(); f != nil {
+			if sk, ok := f.FileReader.(io.Seeker); ok {
+				_, _ = sk.Seek(0, io.SeekStart)
+			}
+		}
+	}
 }
 
 // mediaCaption is the text that accompanies the media: the title, then the
