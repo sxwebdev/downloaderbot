@@ -11,6 +11,7 @@ package pornhub
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,9 +88,21 @@ type Client struct {
 	baseURL   string // watch page URL prefix; tests point it at a local server
 }
 
-// New creates a client on the shared transport.
+// New creates a client speaking HTTP/1.1 only.
 func New() *Client {
-	return &Client{transport: util.DefaultTransport(), baseURL: pageURL}
+	return &Client{transport: http1Transport(), baseURL: pageURL}
+}
+
+// http1Transport is the shared transport's settings with HTTP/2 turned off.
+// The site answers Go's HTTP/2 client with 403 on every page (measured from
+// the production pod) and serves HTTP/1.1 normally — lux's transport, without
+// HTTP/2, got the page for the same reason.
+func http1Transport() *http.Transport {
+	tr := util.DefaultTransport().Clone()
+	tr.ForceAttemptHTTP2 = false
+	// A non-nil empty map is how net/http is told not to negotiate h2.
+	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	return tr
 }
 
 type rendition struct {

@@ -209,3 +209,34 @@ func TestGetMedia(t *testing.T) {
 		}
 	})
 }
+
+// The site answers Go's HTTP/2 client with 403; the client must never offer h2,
+// even to a server that supports it.
+func TestHTTP1Only(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(r.Proto))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	tr := New().transport.(*http.Transport)
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+
+	resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 1 {
+		t.Fatalf("status = %s over %s, want 200 over HTTP/1.1", resp.Status, resp.Proto)
+	}
+	if util.DefaultTransport().TLSNextProto != nil && len(util.DefaultTransport().TLSNextProto) == 0 {
+		t.Error("the shared transport lost HTTP/2: http1Transport must work on a clone")
+	}
+}
