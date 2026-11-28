@@ -329,6 +329,103 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 	})
 }
 
+func TestPickRendition(t *testing.T) {
+	t.Parallel()
+
+	q := func(quality string, size int64) *models.MediaItem {
+		return &models.MediaItem{Type: models.MediaTypeVideo, Quality: quality, Url: "https://cdn.example/" + quality, ContentLength: size}
+	}
+	tests := []struct {
+		name  string
+		items []*models.MediaItem
+		want  []string // URLs kept
+	}{
+		{"best that fits", []*models.MediaItem{q("240", 30*mb), q("720", 90*mb), q("480", 45*mb)}, []string{"https://cdn.example/480"}},
+		{"exactly at the limit", []*models.MediaItem{q("480", maxFileSize), q("720", maxFileSize+1)}, []string{"https://cdn.example/480"}},
+		{"unknown size before the too-large smallest", []*models.MediaItem{q("720", 90*mb), q("hd", 0)}, []string{"https://cdn.example/hd"}},
+		{"none fits takes the smallest", []*models.MediaItem{q("720", 214*mb), q("240", 115*mb), q("480", 160*mb)}, []string{"https://cdn.example/240"}},
+		{"single item untouched", []*models.MediaItem{q("720", 90*mb)}, []string{"https://cdn.example/720"}},
+		{"carousel kept whole", []*models.MediaItem{
+			{Type: models.MediaTypePhoto, Url: "https://cdn.example/1"}, {Type: models.MediaTypeVideo, Url: "https://cdn.example/2"},
+		}, []string{"https://cdn.example/1", "https://cdn.example/2"}},
+		{"mixed quality and none kept whole", []*models.MediaItem{q("720", mb), {Type: models.MediaTypePhoto, Url: "https://cdn.example/p"}},
+			[]string{"https://cdn.example/720", "https://cdn.example/p"}},
+	}
+	for _, tc := range tests {
+		got := pickRendition(tc.items)
+		var urls []string
+		for _, it := range got {
+			urls = append(urls, it.Url)
+		}
+		if strings.Join(urls, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s: kept %v, want %v", tc.name, urls, tc.want)
+		}
+	}
+}
+
+func TestProcessGenericMedia_Renditions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one rendition is sent, not an album of all", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{}
+		loader := &sizedLoader{}
+		h, c := newDeliveryHandler(t, api, loader)
+
+		data := &models.Media{Source: models.MediaSourcePornhub, Title: "t", Items: []*models.MediaItem{
+			{Type: models.MediaTypeVideo, Quality: "240", Url: "https://cdn.example/240", ContentLength: 20 * mb},
+			{Type: models.MediaTypeVideo, Quality: "480", Url: "https://cdn.example/480", ContentLength: 40 * mb},
+			{Type: models.MediaTypeVideo, Quality: "720", Url: "https://cdn.example/720", ContentLength: 80 * mb},
+		}}
+		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
+			t.Fatalf("processGenericMedia: %v", err)
+		}
+		calls := api.mediaCalls()
+		if len(calls) != 1 || calls[0].method != "sendVideo" {
+			t.Fatalf("calls = %+v, want one sendVideo", calls)
+		}
+		if loader.opens != 1 {
+			t.Errorf("opens = %d, want only the chosen rendition downloaded", loader.opens)
+		}
+	})
+
+	t.Run("too large ip-bound rendition links the post, not the file", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
+
+		post := "https://rt.pornhub.com/view_video.php?viewkey=6acaf92c28373"
+		file := "https://ev.phncdn.example/720.mp4?ip=1.2.3.4&ipa=1"
+		data := &models.Media{Source: models.MediaSourcePornhub, RequestUrl: post, Items: []*models.MediaItem{{
+			Type: models.MediaTypeVideo, Quality: "720", Url: file, ContentLength: 214 * mb,
+			DownloadHeaders: map[string]string{"User-Agent": "x"},
+		}}}
+		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
+			t.Fatalf("processGenericMedia: %v", err)
+		}
+		calls := api.mediaCalls()
+		if len(calls) != 1 || !strings.Contains(calls[0].fields["text"], post) || strings.Contains(calls[0].fields["text"], file) {
+			t.Fatalf("calls = %+v, want the too-large notice linking the post", calls)
+		}
+	})
+
+	t.Run("too large public file links the file", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
+
+		item := reel()
+		item.ContentLength = 60 * mb
+		data := &models.Media{Source: models.MediaSourceInstagram, RequestUrl: "https://www.instagram.com/reel/X/", Items: []*models.MediaItem{item}}
+		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
+			t.Fatalf("processGenericMedia: %v", err)
+		}
+		if calls := api.mediaCalls(); len(calls) != 1 || !strings.Contains(calls[0].fields["text"], reelURL) {
+			t.Fatalf("calls = %+v, want the notice linking the file", calls)
+		}
+	})
+}
+
 func TestFitsMediaCaption(t *testing.T) {
 	t.Parallel()
 

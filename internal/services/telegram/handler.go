@@ -534,6 +534,8 @@ func (s *handler) processGenericMedia(ctx context.Context, tgCtx telebot.Context
 	// Telegram reject the message with a 400 entity-parse error, so they go as
 	// plain text. A text that fits a media caption rides on the media itself:
 	// one message, which arrives complete, instead of two.
+	data.Items = pickRendition(data.Items)
+
 	captionText := mediaCaption(data)
 	onMedia := ""
 	if fitsMediaCaption(captionText) {
@@ -688,7 +690,7 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 
 		if mediaItem.ContentLength > maxFileSize {
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return false, s.replyTooLarge(tgCtx, mediaItem.Url)
+			return false, s.replyTooLarge(tgCtx, s.tooLargeLink(data, mediaItem))
 		}
 
 		content, err := s.loader.Open(ctx, mediaItem)
@@ -701,7 +703,7 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 		if content.ContentLength > maxFileSize {
 			_ = content.Body.Close()
 			metrics.ObserveDownloadFailure(source, metrics.ReasonSizeLimit)
-			return false, s.replyTooLarge(tgCtx, mediaItem.Url)
+			return false, s.replyTooLarge(tgCtx, s.tooLargeLink(data, mediaItem))
 		}
 
 		body := metrics.TrackDownload(source, content.Body)

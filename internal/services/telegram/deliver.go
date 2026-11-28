@@ -25,6 +25,58 @@ const maxMediaCaption = 1024
 // display window runs out.
 const chatActionInterval = 4 * time.Second
 
+// pickRendition reduces renditions of one video to the one to send. Items that
+// all carry a Quality are alternatives of the same media — lux and Pornhub
+// return one per quality — and sending them all made an album of the same video
+// in every quality, failing as a whole when one was over the upload limit.
+// Items without Quality (a carousel, a photo post) are distinct and kept.
+//
+// The pick is the largest known size within maxFileSize, else one of unknown
+// size, else the smallest (which then gets the too-large notice).
+func pickRendition(items []*models.MediaItem) []*models.MediaItem {
+	if len(items) < 2 {
+		return items
+	}
+	for _, it := range items {
+		if it.Quality == "" {
+			return items
+		}
+	}
+
+	var best, unknown, smallest *models.MediaItem
+	for _, it := range items {
+		switch {
+		case it.ContentLength <= 0:
+			if unknown == nil {
+				unknown = it
+			}
+		case it.ContentLength <= maxFileSize:
+			if best == nil || it.ContentLength > best.ContentLength {
+				best = it
+			}
+		}
+		if it.ContentLength > 0 && (smallest == nil || it.ContentLength < smallest.ContentLength) {
+			smallest = it
+		}
+	}
+	for _, pick := range []*models.MediaItem{best, unknown, smallest} {
+		if pick != nil {
+			return []*models.MediaItem{pick}
+		}
+	}
+	return items[:1]
+}
+
+// tooLargeLink is where the too-large notice sends the user: the media URL when
+// anyone can open it, else the post itself. A URL that needs download headers
+// or is signed for the server's IP (Pornhub) would only fail for the user.
+func (s *handler) tooLargeLink(data *models.Media, item *models.MediaItem) string {
+	if u, ok := s.loader.DirectURL(item); ok {
+		return u
+	}
+	return data.RequestUrl
+}
+
 // mediaCaption is the text that accompanies the media: the title, then the
 // caption.
 func mediaCaption(data *models.Media) string {
