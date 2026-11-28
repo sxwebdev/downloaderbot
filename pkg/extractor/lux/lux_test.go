@@ -48,7 +48,7 @@ func TestEverySiteHasLuxExtractor(t *testing.T) {
 	}
 }
 
-// Short-link hosts used to panic in production: lux derived "pin" / "x" / "fb"
+// Short-link hosts used to panic in production: lux derived "pin" / "fb"
 // from the host, found nothing registered and called a nil extractor. The link
 // must go to the extractor of the site our registry resolved instead.
 func TestExtractDispatchesBySiteNotHost(t *testing.T) {
@@ -57,7 +57,6 @@ func TestExtractDispatchesBySiteNotHost(t *testing.T) {
 		site, link string
 	}{
 		{"pinterest", "https://pin.it/6jOeQfO6C"},
-		{"twitter", "https://x.com/someone/status/2121052987594281423/video/1?s=52"},
 		{"facebook", "https://fb.watch/abc123/"},
 		{"reddit", "https://redd.it/abc123"},
 		{"vk", "https://vkvideo.ru/video-1_2"},
@@ -110,15 +109,17 @@ func TestExtractTurnsLuxFailuresIntoErrors(t *testing.T) {
 
 	t.Run("only segmented streams", func(t *testing.T) {
 		t.Parallel()
-		e := GetExtractorBySite("twitter")
+		e := GetExtractorBySite("bilibili")
+		// lux fills Data.URL with the page itself; it must not become the media.
 		e.lux = &fakeLux{data: []*extractors.Data{{
 			Type: extractors.DataTypeVideo,
+			URL:  "https://www.bilibili.com/video/BV1",
 			Streams: map[string]*extractors.Stream{"720p": {Parts: []*extractors.Part{
-				{URL: "https://video.example/1.ts"}, {URL: "https://video.example/2.ts"},
+				{URL: "https://video.example/1.m4s"}, {URL: "https://video.example/2.m4s"},
 			}}},
 		}}}
-		if _, err := e.Extract(t.Context(), "https://x.com/a/status/1"); err == nil {
-			t.Fatal("want an error when nothing is deliverable")
+		if media, err := e.Extract(t.Context(), "https://www.bilibili.com/video/BV1"); err == nil {
+			t.Fatalf("items = %+v, want an error when nothing is deliverable", media.Items)
 		}
 	})
 
@@ -131,7 +132,7 @@ func TestExtractTurnsLuxFailuresIntoErrors(t *testing.T) {
 	})
 }
 
-// lux returns HLS (Twitter/X) and DASH (Bilibili) streams as many parts that
+// lux returns HLS and DASH (Bilibili) streams as many parts that
 // lux merges with ffmpeg; sending each part would deliver an album of
 // fragments, so such streams are skipped.
 func TestConvertSkipsMultiPartStreams(t *testing.T) {

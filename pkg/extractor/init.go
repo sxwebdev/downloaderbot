@@ -4,6 +4,7 @@ import (
 	extInstagram "github.com/sxwebdev/downloaderbot/pkg/extractor/instagram"
 	extLux "github.com/sxwebdev/downloaderbot/pkg/extractor/lux"
 	extTiktok "github.com/sxwebdev/downloaderbot/pkg/extractor/tiktok"
+	extTwitter "github.com/sxwebdev/downloaderbot/pkg/extractor/twitter"
 	extYoutube "github.com/sxwebdev/downloaderbot/pkg/extractor/youtube"
 )
 
@@ -24,6 +25,11 @@ func init() {
 	// Register TikTok extractor (custom rod-based implementation)
 	if err := DefaultRegistry.Register(extTiktok.New()); err != nil {
 		panic("register tiktok extractor: " + err.Error())
+	}
+
+	// Register X (Twitter) extractor (syndication endpoint; lux only finds HLS segments)
+	if err := DefaultRegistry.Register(extTwitter.New()); err != nil {
+		panic("register twitter extractor: " + err.Error())
 	}
 
 	// Register all lux-based extractors

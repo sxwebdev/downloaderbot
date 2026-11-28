@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sxwebdev/downloaderbot/internal/models"
+	extTwitter "github.com/sxwebdev/downloaderbot/pkg/extractor/twitter"
 )
 
 type fakeExtractor struct {
@@ -81,6 +82,26 @@ func TestNormalizeHost(t *testing.T) {
 	for in, want := range cases {
 		if got := normalizeHost(in); got != want {
 			t.Errorf("normalizeHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// X links go to the syndication-based extractor: lux's X scraper only found HLS
+// segments, and the bot ended up uploading the post page as an empty video.
+func TestDefaultRegistry_XLinksUseTheTwitterExtractor(t *testing.T) {
+	t.Parallel()
+	for _, link := range []string{
+		"https://x.com/btc21000m/status/2126414007179575734/video/1?s=46",
+		"https://twitter.com/user/status/1683920951807971329",
+		"https://mobile.twitter.com/user/status/1683920951807971329",
+		"https://www.x.com/user/status/1683920951807971329",
+	} {
+		ext, err := DefaultRegistry.GetByURL(link)
+		if err != nil {
+			t.Fatalf("GetByURL(%q): %v", link, err)
+		}
+		if _, ok := ext.(*extTwitter.Extractor); !ok {
+			t.Errorf("GetByURL(%q) = %T (%s), want the twitter extractor", link, ext, ext.Name())
 		}
 	}
 }

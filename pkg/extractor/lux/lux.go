@@ -33,7 +33,6 @@ import (
 	"github.com/iawia002/lux/extractors/tangdou"
 	"github.com/iawia002/lux/extractors/tiktok"
 	"github.com/iawia002/lux/extractors/tumblr"
-	"github.com/iawia002/lux/extractors/twitter"
 	"github.com/iawia002/lux/extractors/udn"
 	"github.com/iawia002/lux/extractors/vimeo"
 	"github.com/iawia002/lux/extractors/vk"
@@ -52,8 +51,8 @@ import (
 // siteExtractors builds the lux extractor for each site name. Extract calls it
 // directly instead of going through extractors.Extract: lux picks its extractor
 // from the URL host's second-level label, so short-link hosts our registry maps
-// to a site — pin.it, x.com, fb.watch, redd.it, vkvideo.ru — resolve to keys
-// lux never registered ("pin", "x", ...). lux then falls back to its universal
+// to a site — pin.it, fb.watch, redd.it, vkvideo.ru — resolve to keys
+// lux never registered ("pin", "fb", ...). lux then falls back to its universal
 // extractor, which is not linked in, and calls a method on a nil interface.
 var siteExtractors = map[string]func() extractors.Extractor{
 	"acfun":        acfun.New,
@@ -83,7 +82,6 @@ var siteExtractors = map[string]func() extractors.Extractor{
 	"tangdou":      tangdou.New,
 	"tiktok":       tiktok.New,
 	"tumblr":       tumblr.New,
-	"twitter":      twitter.New,
 	"udn":          udn.New,
 	"vimeo":        vimeo.New,
 	"vk":           vk.New,
@@ -127,7 +125,6 @@ var siteToSource = map[string]models.MediaSource{
 	"tangdou":      models.MediaSourceTangdou,
 	"tiktok":       models.MediaSourceTikTok,
 	"tumblr":       models.MediaSourceTumblr,
-	"twitter":      models.MediaSourceTwitter,
 	"udn":          models.MediaSourceUdn,
 	"vimeo":        models.MediaSourceVimeo,
 	"vk":           models.MediaSourceVK,
@@ -146,9 +143,8 @@ var siteToSource = map[string]models.MediaSource{
 var hostToSite = map[string]string{
 	// TikTok is handled by the custom rod-based extractor (pkg/extractor/tiktok),
 	// because lux's TikTok extractor is blocked by anti-bot. Do not map it here.
-	// Twitter/X (note: `mobile.` and `www.` are normalized away by the registry)
-	"twitter.com": "twitter",
-	"x.com":       "twitter",
+	// X (Twitter) is handled by pkg/extractor/twitter: lux finds only the HLS
+	// segments of a video there. Do not map it here.
 	// Facebook
 	"facebook.com": "facebook",
 	"fb.watch":     "facebook",
@@ -363,13 +359,9 @@ func convertLuxDataToMedia(data *extractors.Data, requestURL string) *models.Med
 		})
 	}
 
-	// If no items from streams, try to get any available data
-	if len(media.Items) == 0 && data.URL != "" {
-		media.Items = append(media.Items, &models.MediaItem{
-			Type: models.MediaTypeVideo,
-			Url:  data.URL,
-		})
-	}
+	// data.URL is not a fallback: lux fills it with the page the link points to.
+	// Offered as the media, it made the bot upload the page's HTML, which
+	// Telegram showed as an empty 00:00 video.
 
 	return media
 }

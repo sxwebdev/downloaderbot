@@ -80,7 +80,7 @@ resolves a link with `GetByURL`. **Hosts are normalized** — `www.`, `m.` and `
 are stripped — so extractors list only the canonical host (`instagram.com`), but _must_ list
 short-link domains explicitly (`vt.tiktok.com`, `vm.tiktok.com`, `b23.tv`, ...).
 
-Four registration groups:
+Five registration groups:
 
 - `instagram` — custom: `FallbackFetcher(HTTPFetcher, BrowserFetcher)`. The media JSON is in the
   server-rendered document, which Instagram serves to plain HTTP when the request carries a full
@@ -98,6 +98,11 @@ Four registration groups:
   `statusCode` (region lock, deleted), an age-restricted or ad item without a file is
   `models.ErrMediaUnavailable`: no browser fallback, and `fetchMedia` does not retry it.
   **Deliberately not mapped in the lux host table** — lux's TikTok extractor is blocked by anti-bot.
+- `twitter` — custom (`pkg/twitter`): X's syndication endpoint (`cdn.syndication.twimg.com/
+  tweet-result`, the one embedded posts load from) returns whole MP4 variants, photos and the text
+  in ~0.25s; the best bitrate estimated to fit 50MB is picked. lux's X scraper only found HLS
+  segments, so X is **not mapped in the lux host table**. 404, a tombstone or an empty answer is
+  `models.ErrMediaUnavailable`.
 - `lux` — one `lux.Extractor` per site, built from the `hostToSite` map. Adding a lux-backed site
   = add the blank import, the `hostToSite` entry, and the `siteToSource` entry.
 
@@ -149,13 +154,12 @@ Two recurring gotchas encoded here: media over `maxFileSize` (50MB) falls back t
 message in both chat and inline; and captions are arbitrary user text sent **without**
 `ModeMarkdown` — an unbalanced `*` or `[` makes Telegram reject the whole message with a 400.
 
-Chat delivery (`deliver.go`): for sources in `urlDeliverySources` (Instagram) media goes **by
-URL** — Telegram fetches the CDN file itself, so the bot neither downloads nor re-uploads it — when
-`DirectURL` works and a HEAD reports a size within the Bot API URL limits (20MB, photos 5MB). An
-unknown size, a bigger file or a failed URL send falls back to the upload path;
-`telegram_url_deliveries_total{outcome}` shows how often. Title + caption ride on the (first)
-media message when they fit 1024 UTF-16 units, otherwise they follow as a separate message. While a
-chat link is processed, `keepChatAction` keeps "sending video…" up.
+Chat delivery: the bot downloads the media and uploads it to Telegram (streamed for a single item,
+buffered for albums). Sending by URL — Telegram fetching the CDN file itself — was tried for
+Instagram in v0.5.13 and **rolled back**: ~1.5s p50 against ~0.7s for the upload, and ~17s lost
+when Telegram failed a fetch (`WEBPAGE_CURL_FAILED`); see the note in `deliver.go`. Title +
+caption ride on the (first) media message when they fit 1024 UTF-16 units, otherwise they follow
+as a separate message. While a chat link is processed, `keepChatAction` keeps "sending video…" up.
 
 Rate limiting is in-memory, 10 requests/minute per chat ID (`internal/limiter`, `ulule/limiter`).
 
