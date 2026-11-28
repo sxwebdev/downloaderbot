@@ -13,12 +13,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/tkcrm/mx/logger"
 	"gopkg.in/telebot.v3"
 
 	"github.com/sxwebdev/downloaderbot/internal/media"
-	appmetrics "github.com/sxwebdev/downloaderbot/internal/metrics"
 	"github.com/sxwebdev/downloaderbot/internal/models"
 )
 
@@ -30,13 +28,10 @@ type apiCall struct {
 	files     []string          // multipart file field names
 }
 
-// fakeBotAPI records Bot API calls and answers them. failURLSends makes every
-// JSON (by-URL) send of media fail the way Telegram does when it cannot fetch
-// the file.
+// fakeBotAPI records Bot API calls and answers them.
 type fakeBotAPI struct {
-	mu           sync.Mutex
-	calls        []apiCall
-	failURLSends bool
+	mu    sync.Mutex
+	calls []apiCall
 }
 
 func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +61,6 @@ func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
-	fail := f.failURLSends
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -77,8 +71,6 @@ func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case method == "sendChatAction":
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
-	case fail && !call.multipart && method != "sendMessage":
-		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}`)
 	case method == "sendMediaGroup":
 		// One message per album item: telebot copies each back by index.
 		var group []json.RawMessage
@@ -118,11 +110,13 @@ func (f *fakeBotAPI) count(method string) int {
 	return n
 }
 
-// sizedLoader reports per-URL sizes (missing = HEAD fails) and counts Opens.
+// sizedLoader reports per-URL sizes (missing = HEAD fails) and counts Opens and
+// HEADs.
 type sizedLoader struct {
 	sizes map[string]int64
 	mu    sync.Mutex
 	opens int
+	heads int
 }
 
 func (l *sizedLoader) DirectURL(item *models.MediaItem) (string, bool) {
@@ -140,6 +134,9 @@ func (l *sizedLoader) Open(_ context.Context, item *models.MediaItem) (*media.Co
 }
 
 func (l *sizedLoader) ContentLength(_ context.Context, item *models.MediaItem) (int64, error) {
+	l.mu.Lock()
+	l.heads++
+	l.mu.Unlock()
 	size, ok := l.sizes[item.Url]
 	if !ok {
 		return 0, errors.New("HEAD failed")
@@ -174,7 +171,9 @@ func reel() *models.MediaItem {
 func TestProcessGenericMedia_Delivery(t *testing.T) {
 	t.Parallel()
 
-	t.Run("instagram video goes by url with the caption on it", func(t *testing.T) {
+	// v0.5.13 sent Instagram media by URL; it was slower than uploading and was
+	// rolled back. The media must be uploaded, without a HEAD first.
+	t.Run("instagram video is uploaded with the caption on it", func(t *testing.T) {
 		t.Parallel()
 		api := &fakeBotAPI{}
 		loader := &sizedLoader{sizes: map[string]int64{reelURL: 3 * mb}}
@@ -186,76 +185,40 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 		}
 
 		calls := api.mediaCalls()
-		if len(calls) != 1 || calls[0].method != "sendVideo" || calls[0].multipart {
-			t.Fatalf("calls = %+v, want one JSON sendVideo", calls)
+		if len(calls) != 1 || calls[0].method != "sendVideo" || !calls[0].multipart || len(calls[0].files) != 1 {
+			t.Fatalf("calls = %+v, want one uploaded sendVideo", calls)
 		}
 		f := calls[0].fields
-		if f["video"] != reelURL || f["caption"] != "hello *world" || f["parse_mode"] != "" {
-			t.Errorf("fields = %v, want the URL and the plain caption", f)
+		if f["caption"] != "hello *world" || f["parse_mode"] != "" {
+			t.Errorf("fields = %v, want the plain caption", f)
 		}
 		if f["duration"] != "30" || f["width"] != "1080" || f["supports_streaming"] != "true" {
 			t.Errorf("fields = %v, want the video metadata", f)
 		}
-		if loader.opens != 0 {
-			t.Errorf("downloaded %d times, want none", loader.opens)
+		if loader.opens != 1 || loader.heads != 0 {
+			t.Errorf("opens = %d, heads = %d; want one download and no HEAD", loader.opens, loader.heads)
 		}
 	})
 
-	t.Run("failed url send falls back to an upload", func(t *testing.T) {
+	t.Run("photo is uploaded with the caption on it", func(t *testing.T) {
 		t.Parallel()
-		api := &fakeBotAPI{failURLSends: true}
-		loader := &sizedLoader{sizes: map[string]int64{reelURL: 3 * mb}}
-		h, c := newDeliveryHandler(t, api, loader)
+		api := &fakeBotAPI{}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
 
-		data := &models.Media{Source: models.MediaSourceInstagram, Caption: "hi", Items: []*models.MediaItem{reel()}}
+		data := &models.Media{Source: models.MediaSourceTwitter, Caption: "cap", Items: []*models.MediaItem{{Type: models.MediaTypePhoto, Url: photoURL}}}
 		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
 			t.Fatalf("processGenericMedia: %v", err)
 		}
-
 		calls := api.mediaCalls()
-		if len(calls) != 2 || calls[0].multipart || !calls[1].multipart || calls[1].method != "sendVideo" {
-			t.Fatalf("calls = %+v, want a URL sendVideo then an upload", calls)
-		}
-		if calls[1].fields["caption"] != "hi" || len(calls[1].files) != 1 {
-			t.Errorf("upload = %+v, want the file with the caption", calls[1])
+		if len(calls) != 1 || calls[0].method != "sendPhoto" || !calls[0].multipart || calls[0].fields["caption"] != "cap" {
+			t.Fatalf("calls = %+v, want one uploaded photo carrying the caption", calls)
 		}
 	})
-
-	uploads := []struct {
-		name   string
-		source models.MediaSource
-		item   *models.MediaItem
-		sizes  map[string]int64
-	}{
-		{"video over the url limit", models.MediaSourceInstagram, reel(), map[string]int64{reelURL: 21 * mb}},
-		{"photo over the url photo limit", models.MediaSourceInstagram, &models.MediaItem{Type: models.MediaTypePhoto, Url: photoURL}, map[string]int64{photoURL: 6 * mb}},
-		{"size unknown", models.MediaSourceInstagram, reel(), map[string]int64{}},
-		{"size not reported", models.MediaSourceInstagram, reel(), map[string]int64{reelURL: -1}},
-		{"source not known to work by url", models.MediaSourceTikTok, &models.MediaItem{Type: models.MediaTypePhoto, Url: photoURL}, map[string]int64{photoURL: mb}},
-		{"url needs download headers", models.MediaSourceInstagram, &models.MediaItem{Type: models.MediaTypeVideo, Url: reelURL, DownloadHeaders: map[string]string{"Cookie": "x"}}, map[string]int64{reelURL: mb}},
-	}
-	for _, tc := range uploads {
-		t.Run("upload: "+tc.name, func(t *testing.T) {
-			t.Parallel()
-			api := &fakeBotAPI{}
-			loader := &sizedLoader{sizes: tc.sizes}
-			h, c := newDeliveryHandler(t, api, loader)
-
-			data := &models.Media{Source: tc.source, Caption: "cap", Items: []*models.MediaItem{tc.item}}
-			if err := h.processGenericMedia(t.Context(), c, data); err != nil {
-				t.Fatalf("processGenericMedia: %v", err)
-			}
-			calls := api.mediaCalls()
-			if len(calls) != 1 || !calls[0].multipart || calls[0].fields["caption"] != "cap" {
-				t.Fatalf("calls = %+v, want one upload carrying the caption", calls)
-			}
-		})
-	}
 
 	t.Run("caption too long for media goes as its own message", func(t *testing.T) {
 		t.Parallel()
 		api := &fakeBotAPI{}
-		h, c := newDeliveryHandler(t, api, &sizedLoader{sizes: map[string]int64{reelURL: mb}})
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
 
 		long := strings.Repeat("я", maxMediaCaption+1)
 		data := &models.Media{Source: models.MediaSourceInstagram, Caption: long, Items: []*models.MediaItem{reel()}}
@@ -272,7 +235,7 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 	t.Run("title and caption share the media caption", func(t *testing.T) {
 		t.Parallel()
 		api := &fakeBotAPI{}
-		h, c := newDeliveryHandler(t, api, &sizedLoader{sizes: map[string]int64{reelURL: mb}})
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
 
 		data := &models.Media{Source: models.MediaSourceInstagram, Title: "Title", Caption: "body", Items: []*models.MediaItem{reel()}}
 		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
@@ -280,6 +243,20 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 		}
 		if calls := api.mediaCalls(); len(calls) != 1 || calls[0].fields["caption"] != "Title\n\nbody" {
 			t.Fatalf("calls = %+v, want one message with title and caption", calls)
+		}
+	})
+
+	t.Run("no caption sends only the media", func(t *testing.T) {
+		t.Parallel()
+		api := &fakeBotAPI{}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
+
+		data := &models.Media{Source: models.MediaSourceInstagram, Items: []*models.MediaItem{reel()}}
+		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
+			t.Fatalf("processGenericMedia: %v", err)
+		}
+		if calls := api.mediaCalls(); len(calls) != 1 || calls[0].fields["caption"] != "" {
+			t.Fatalf("calls = %+v, want the media alone", calls)
 		}
 	})
 
@@ -300,10 +277,10 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 		}
 	})
 
-	t.Run("album goes by url with the caption on the first item", func(t *testing.T) {
+	t.Run("album is uploaded with the caption on the first item", func(t *testing.T) {
 		t.Parallel()
 		api := &fakeBotAPI{}
-		loader := &sizedLoader{sizes: map[string]int64{reelURL: 3 * mb, photoURL: mb}}
+		loader := &sizedLoader{}
 		h, c := newDeliveryHandler(t, api, loader)
 
 		data := &models.Media{Source: models.MediaSourceInstagram, Caption: "cap", Items: []*models.MediaItem{
@@ -314,97 +291,42 @@ func TestProcessGenericMedia_Delivery(t *testing.T) {
 		}
 
 		calls := api.mediaCalls()
-		if len(calls) != 1 || calls[0].method != "sendMediaGroup" || calls[0].multipart {
-			t.Fatalf("calls = %+v, want one JSON sendMediaGroup", calls)
+		if len(calls) != 1 || calls[0].method != "sendMediaGroup" || !calls[0].multipart || len(calls[0].files) != 2 {
+			t.Fatalf("calls = %+v, want one uploaded album", calls)
 		}
 		var group []map[string]any
 		if err := json.Unmarshal([]byte(calls[0].fields["media"]), &group); err != nil {
 			t.Fatalf("media param: %v", err)
 		}
-		if len(group) != 2 || group[0]["media"] != reelURL || group[1]["media"] != photoURL {
-			t.Fatalf("media = %v, want both URLs", group)
-		}
-		if group[0]["caption"] != "cap" || group[1]["caption"] != "" {
-			t.Errorf("captions = %v / %v, want the caption on the first item only", group[0]["caption"], group[1]["caption"])
-		}
-		if loader.opens != 0 {
-			t.Errorf("downloaded %d times, want none", loader.opens)
-		}
-	})
-
-	t.Run("album with an item over the limit is uploaded", func(t *testing.T) {
-		t.Parallel()
-		api := &fakeBotAPI{}
-		loader := &sizedLoader{sizes: map[string]int64{reelURL: 25 * mb, photoURL: mb}}
-		h, c := newDeliveryHandler(t, api, loader)
-
-		data := &models.Media{Source: models.MediaSourceInstagram, Caption: "cap", Items: []*models.MediaItem{
-			reel(), {Type: models.MediaTypePhoto, Url: photoURL},
-		}}
-		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
-			t.Fatalf("processGenericMedia: %v", err)
-		}
-		calls := api.mediaCalls()
-		if len(calls) != 1 || !calls[0].multipart || len(calls[0].files) != 2 {
-			t.Fatalf("calls = %+v, want one uploaded album", calls)
-		}
-		if !strings.Contains(calls[0].fields["media"], `"caption":"cap"`) {
-			t.Errorf("media = %s, want the caption", calls[0].fields["media"])
+		if len(group) != 2 || group[0]["caption"] != "cap" || group[1]["caption"] != "" {
+			t.Errorf("media = %v, want the caption on the first item only", group)
 		}
 		if loader.opens != 2 {
 			t.Errorf("opens = %d, want 2", loader.opens)
 		}
 	})
 
-	t.Run("failed url album falls back to an upload", func(t *testing.T) {
+	t.Run("caption goes on the first album only", func(t *testing.T) {
 		t.Parallel()
-		api := &fakeBotAPI{failURLSends: true}
-		loader := &sizedLoader{sizes: map[string]int64{reelURL: mb, photoURL: mb}}
-		h, c := newDeliveryHandler(t, api, loader)
+		api := &fakeBotAPI{}
+		h, c := newDeliveryHandler(t, api, &sizedLoader{})
 
-		data := &models.Media{Source: models.MediaSourceInstagram, Items: []*models.MediaItem{
-			reel(), {Type: models.MediaTypePhoto, Url: photoURL},
-		}}
+		items := make([]*models.MediaItem, 11)
+		for i := range items {
+			items[i] = &models.MediaItem{Type: models.MediaTypePhoto, Url: photoURL}
+		}
+		data := &models.Media{Source: models.MediaSourceTikTok, Caption: "cap", Items: items}
 		if err := h.processGenericMedia(t.Context(), c, data); err != nil {
 			t.Fatalf("processGenericMedia: %v", err)
 		}
 		calls := api.mediaCalls()
-		if len(calls) != 2 || calls[0].multipart || !calls[1].multipart {
-			t.Fatalf("calls = %+v, want a URL album then an uploaded one", calls)
+		if len(calls) != 2 {
+			t.Fatalf("calls = %+v, want two albums", calls)
+		}
+		if !strings.Contains(calls[0].fields["media"], `"caption":"cap"`) || strings.Contains(calls[1].fields["media"], `"caption":"cap"`) {
+			t.Errorf("albums = %s / %s, want the caption in the first only", calls[0].fields["media"], calls[1].fields["media"])
 		}
 	})
-}
-
-// TestURLDeliveryMetric is not parallel: other tests send Instagram media by URL
-// and would move the same counters.
-func TestURLDeliveryMetric(t *testing.T) {
-	ok := func() float64 {
-		return testutil.ToFloat64(appmetrics.TelegramURLDeliveries.WithLabelValues("instagram", "video", appmetrics.OutcomeSuccess))
-	}
-	failed := func() float64 {
-		return testutil.ToFloat64(appmetrics.TelegramURLDeliveries.WithLabelValues("instagram", "video", appmetrics.OutcomeFailure))
-	}
-	data := func() *models.Media {
-		return &models.Media{Source: models.MediaSourceInstagram, Items: []*models.MediaItem{reel()}}
-	}
-	sizes := map[string]int64{reelURL: mb}
-
-	okBefore, failedBefore := ok(), failed()
-	h, c := newDeliveryHandler(t, &fakeBotAPI{}, &sizedLoader{sizes: sizes})
-	if err := h.processGenericMedia(t.Context(), c, data()); err != nil {
-		t.Fatal(err)
-	}
-	h, c = newDeliveryHandler(t, &fakeBotAPI{failURLSends: true}, &sizedLoader{sizes: sizes})
-	if err := h.processGenericMedia(t.Context(), c, data()); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := ok() - okBefore; got != 1 {
-		t.Errorf("url delivery success delta = %v, want 1", got)
-	}
-	if got := failed() - failedBefore; got != 1 {
-		t.Errorf("url delivery failure delta = %v, want 1", got)
-	}
 }
 
 func TestFitsMediaCaption(t *testing.T) {

@@ -98,11 +98,6 @@ var (
 		Help: "Instagram post page fetches by method (plain HTTP first, headless browser as fallback).",
 	}, []string{"method", "outcome", "reason"})
 
-	TelegramURLDeliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "telegram_url_deliveries_total",
-		Help: "Media sent to Telegram by URL (Telegram fetches the file itself); a failure falls back to an upload.",
-	}, []string{"source", "kind", "outcome"})
-
 	TikTokFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "tiktok_fetches_total",
 		Help: "TikTok post page fetches by method (plain HTTP first, headless browser as fallback).",
@@ -131,7 +126,6 @@ func init() {
 		TelegramDeliveries,
 		InstagramFetches,
 		TikTokFetches,
-		TelegramURLDeliveries,
 		processActiveUsers,
 	)
 }
@@ -141,17 +135,6 @@ func init() {
 func ObserveInstagramFetch(method string, err error) {
 	outcome, reason := outcomeAndReason(err, ReasonOther)
 	InstagramFetches.WithLabelValues(method, outcome, reason).Inc()
-}
-
-// ObserveURLDelivery records one attempt to send media by URL. Failures are
-// not lost deliveries — the bot uploads the file instead — but a rising share
-// means Telegram stopped fetching the source's CDN and the fast path is gone.
-func ObserveURLDelivery(source, kind string, err error) {
-	outcome := OutcomeSuccess
-	if err != nil {
-		outcome = OutcomeFailure
-	}
-	TelegramURLDeliveries.WithLabelValues(normalizeSource(source), kind, outcome).Inc()
 }
 
 // ObserveTikTokFetch records one TikTok page fetch. A rising browser count

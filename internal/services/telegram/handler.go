@@ -637,8 +637,7 @@ func (s *handler) replyTooLarge(tgCtx telebot.Context, sourceURL string) error {
 }
 
 // videoFromItem builds the video message for a media item, shared by the single
-// video and the album paths, uploaded or sent by URL, so all describe the file
-// the same way.
+// video and the album paths so both describe the file the same way.
 //
 // Telegram never probes a file a bot uploads: whatever it is not told stays
 // unknown to the clients. Without Duration the video renders with no length
@@ -692,17 +691,6 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 			return false, s.replyTooLarge(tgCtx, mediaItem.Url)
 		}
 
-		if u := s.urlFor(ctx, data.Source, mediaItem); u != "" {
-			if msg := messageFromItem(mediaItem, telebot.FromURL(u), caption); msg != nil {
-				_, err := s.bot.Send(chat, msg)
-				metrics.ObserveURLDelivery(source, kind, err)
-				if err == nil {
-					return caption != "", nil
-				}
-				s.logger.Warnw("telegram could not fetch the media by url, uploading it", "source", source, "kind", kind, "error", err)
-			}
-		}
-
 		content, err := s.loader.Open(ctx, mediaItem)
 		if err != nil {
 			metrics.ObserveDownloadFailure(source, metrics.ReasonOpen)
@@ -743,15 +731,6 @@ func (s *handler) sendMediaContent(ctx context.Context, tgCtx telebot.Context, d
 		chunkCaption := ""
 		if first {
 			chunkCaption, first = caption, false
-		}
-
-		if album := s.urlAlbum(ctx, data.Source, chunk, chunkCaption); album != nil {
-			_, err := s.bot.SendAlbum(chat, album)
-			metrics.ObserveURLDelivery(source, "album", err)
-			if err == nil {
-				continue
-			}
-			s.logger.Warnw("telegram could not fetch the album by url, uploading it", "source", source, "error", err)
 		}
 
 		album, err := generateAlbumFromMedia(ctx, s.loader, source, chunk, chunkCaption)
