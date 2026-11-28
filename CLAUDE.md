@@ -77,10 +77,11 @@ gRPC BotService  ─┘                                                         
 Every source implements `Extractor{ Name(); Hosts(); Extract(ctx, url) }`. `init.go` registers
 them into the process-wide `DefaultRegistry` at package init; the registry indexes by host and
 resolves a link with `GetByURL`. **Hosts are normalized** — `www.`, `m.` and `mobile.` prefixes
-are stripped — so extractors list only the canonical host (`instagram.com`), but _must_ list
-short-link domains explicitly (`vt.tiktok.com`, `vm.tiktok.com`, `b23.tv`, ...).
+are stripped — and a host that is not registered resolves to its closest registered parent domain
+(`rt.pornhub.com` → `pornhub.com`), so extractors list only the canonical host (`instagram.com`),
+but _must_ list short links on other domains explicitly (`b23.tv`, `redd.it`, ...).
 
-Five registration groups:
+Six registration groups:
 
 - `instagram` — custom: `FallbackFetcher(HTTPFetcher, BrowserFetcher)`. The media JSON is in the
   server-rendered document, which Instagram serves to plain HTTP when the request carries a full
@@ -103,6 +104,10 @@ Five registration groups:
   in ~0.25s; the best bitrate estimated to fit 50MB is picked. lux's X scraper only found HLS
   segments, so X is **not mapped in the lux host table**. 404, a tombstone or an empty answer is
   `models.ErrMediaUnavailable`.
+- `pornhub` — custom (`pkg/pornhub`): the watch page's `get_media` URL, asked with the page's
+  cookies, lists one MP4 per quality; sizes come from a HEAD without a `Referer` (lux sent the
+  file's own URL as `Referer`, which the CDN answers with 404 — every link failed). The files are
+  signed for the server's IP, so the items carry `DownloadHeaders`: never offered as a link.
 - `lux` — one `lux.Extractor` per site, built from the `hostToSite` map. Adding a lux-backed site
   = add the blank import, the `hostToSite` entry, and the `siteToSource` entry.
 
@@ -153,6 +158,10 @@ quality/download links instead of uploading bytes, and is rejected outright in i
 Two recurring gotchas encoded here: media over `maxFileSize` (50MB) falls back to a download-link
 message in both chat and inline; and captions are arbitrary user text sent **without**
 `ModeMarkdown` — an unbalanced `*` or `[` makes Telegram reject the whole message with a 400.
+
+Items that all carry a `Quality` are renditions of one video (lux, Pornhub): `pickRendition`
+sends the largest within 50MB instead of an album of every quality. The too-large notice links the
+file only when `DirectURL` allows it, else the post.
 
 Chat delivery: the bot downloads the media and uploads it to Telegram (streamed for a single item,
 buffered for albums). Sending by URL — Telegram fetching the CDN file itself — was tried for

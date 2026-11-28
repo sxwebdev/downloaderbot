@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sxwebdev/downloaderbot/internal/models"
+	extPornhub "github.com/sxwebdev/downloaderbot/pkg/extractor/pornhub"
 	extTwitter "github.com/sxwebdev/downloaderbot/pkg/extractor/twitter"
 )
 
@@ -102,6 +103,65 @@ func TestDefaultRegistry_XLinksUseTheTwitterExtractor(t *testing.T) {
 		}
 		if _, ok := ext.(*extTwitter.Extractor); !ok {
 			t.Errorf("GetByURL(%q) = %T (%s), want the twitter extractor", link, ext, ext.Name())
+		}
+	}
+}
+
+// Language and regional subdomains resolve to the closest registered parent
+// domain; an explicitly registered subdomain keeps its own extractor.
+func TestRegistry_ParentDomainLookup(t *testing.T) {
+	t.Parallel()
+	r := NewRegistry()
+	site := &fakeExtractor{name: "site", hosts: []string{"site.test"}}
+	short := &fakeExtractor{name: "short", hosts: []string{"vt.site.test"}}
+	for _, e := range []Extractor{site, short} {
+		if err := r.Register(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		host string
+		want Extractor
+	}{
+		{"site.test", site},
+		{"rt.site.test", site},
+		{"www.de.site.test", site},
+		{"a.b.site.test", site},
+		{"vt.site.test", short},
+		{"x.vt.site.test", short},
+		{"othersite.test", nil},
+		{"test", nil},
+		{"", nil},
+	}
+	for _, tc := range tests {
+		got, ok := r.GetByHost(tc.host)
+		if tc.want == nil {
+			if ok {
+				t.Errorf("GetByHost(%q) = %s, want none", tc.host, got.Name())
+			}
+			continue
+		}
+		if !ok || got != tc.want {
+			t.Errorf("GetByHost(%q) = %v, want %s", tc.host, got, tc.want.Name())
+		}
+	}
+}
+
+func TestDefaultRegistry_PornhubLinksUseThePornhubExtractor(t *testing.T) {
+	t.Parallel()
+	for _, link := range []string{
+		"https://rt.pornhub.com/view_video.php?viewkey=6acaf92c28373",
+		"https://www.pornhub.com/view_video.php?viewkey=6acaf92c28373",
+		"https://de.pornhub.com/view_video.php?viewkey=6acaf92c28373",
+		"https://pornhub.org/view_video.php?viewkey=6af9e4bea42ae#1",
+	} {
+		ext, err := DefaultRegistry.GetByURL(link)
+		if err != nil {
+			t.Fatalf("GetByURL(%q): %v", link, err)
+		}
+		if _, ok := ext.(*extPornhub.Extractor); !ok {
+			t.Errorf("GetByURL(%q) = %T, want the pornhub extractor", link, ext)
 		}
 	}
 }

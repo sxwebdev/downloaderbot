@@ -25,7 +25,6 @@ import (
 	"github.com/iawia002/lux/extractors/netease"
 	"github.com/iawia002/lux/extractors/pinterest"
 	"github.com/iawia002/lux/extractors/pixivision"
-	"github.com/iawia002/lux/extractors/pornhub"
 	"github.com/iawia002/lux/extractors/qq"
 	"github.com/iawia002/lux/extractors/reddit"
 	"github.com/iawia002/lux/extractors/rumble"
@@ -74,7 +73,6 @@ var siteExtractors = map[string]func() extractors.Extractor{
 	"netease":      netease.New,
 	"pinterest":    pinterest.New,
 	"pixivision":   pixivision.New,
-	"pornhub":      pornhub.New,
 	"qq":           qq.New,
 	"reddit":       reddit.New,
 	"rumble":       rumble.New,
@@ -117,7 +115,6 @@ var siteToSource = map[string]models.MediaSource{
 	"netease":      models.MediaSourceNetease,
 	"pinterest":    models.MediaSourcePinterest,
 	"pixivision":   models.MediaSourcePixivision,
-	"pornhub":      models.MediaSourcePornhub,
 	"qq":           models.MediaSourceQQ,
 	"reddit":       models.MediaSourceReddit,
 	"rumble":       models.MediaSourceRumble,
@@ -217,7 +214,6 @@ var hostToSite = map[string]string{
 	// Pixivision
 	"pixivision.net": "pixivision",
 	// Pornhub
-	"pornhub.com": "pornhub",
 	// Streamtape
 	"streamtape.com": "streamtape",
 	// Tangdou

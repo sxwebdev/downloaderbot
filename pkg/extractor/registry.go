@@ -60,14 +60,22 @@ func (r *Registry) GetByName(name string) (Extractor, bool) {
 	return ext, ok
 }
 
-// GetByHost returns an extractor that handles the given host
+// GetByHost returns an extractor that handles the given host. A host that is
+// not registered itself resolves to its closest registered parent domain, so a
+// site's language and regional subdomains (rt.pornhub.com, de.pornhub.com, ...)
+// reach its extractor without being listed one by one. Explicitly registered
+// subdomains (vt.tiktok.com) still win, being matched first.
 func (r *Registry) GetByHost(host string) (Extractor, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	normalizedHost := normalizeHost(host)
-	ext, ok := r.hostMap[normalizedHost]
-	return ext, ok
+	for h := normalizeHost(host); strings.Contains(h, "."); {
+		if ext, ok := r.hostMap[h]; ok {
+			return ext, true
+		}
+		_, h, _ = strings.Cut(h, ".")
+	}
+	return nil, false
 }
 
 // GetByURL parses the URL and returns the appropriate extractor

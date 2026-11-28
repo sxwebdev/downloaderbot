@@ -3,6 +3,7 @@ package extractor
 import (
 	extInstagram "github.com/sxwebdev/downloaderbot/pkg/extractor/instagram"
 	extLux "github.com/sxwebdev/downloaderbot/pkg/extractor/lux"
+	extPornhub "github.com/sxwebdev/downloaderbot/pkg/extractor/pornhub"
 	extTiktok "github.com/sxwebdev/downloaderbot/pkg/extractor/tiktok"
 	extTwitter "github.com/sxwebdev/downloaderbot/pkg/extractor/twitter"
 	extYoutube "github.com/sxwebdev/downloaderbot/pkg/extractor/youtube"
@@ -30,6 +31,11 @@ func init() {
 	// Register X (Twitter) extractor (syndication endpoint; lux only finds HLS segments)
 	if err := DefaultRegistry.Register(extTwitter.New()); err != nil {
 		panic("register twitter extractor: " + err.Error())
+	}
+
+	// Register Pornhub extractor (lux's asks file sizes in a way the CDN rejects)
+	if err := DefaultRegistry.Register(extPornhub.New()); err != nil {
+		panic("register pornhub extractor: " + err.Error())
 	}
 
 	// Register all lux-based extractors
