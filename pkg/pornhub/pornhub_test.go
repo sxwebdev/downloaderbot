@@ -1,6 +1,8 @@
 package pornhub
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -210,8 +212,9 @@ func TestGetMedia(t *testing.T) {
 	})
 }
 
-// The site answers Go's HTTP/2 client with 403; the client must never offer h2,
-// even to a server that supports it.
+// The site answers 403 to Go's HTTP/2 client and to a TLS hello that offers
+// ALPN; the client must speak HTTP/1.1 and offer no ALPN, even to a server that
+// supports h2.
 func TestHTTP1Only(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,8 +228,20 @@ func TestHTTP1Only(t *testing.T) {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
+	// Trust the test certificate without replacing the TLS config: the config
+	// New built is what is under test (a clone of the shared transport carried
+	// its "h2" ALPN offer, and the server then spoke HTTP/2 to an HTTP/1.1
+	// client: EOF on every request in production).
 	tr := New().transport.(*http.Transport)
-	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	if tr.TLSClientConfig != nil && len(tr.TLSClientConfig.NextProtos) != 0 {
+		t.Errorf("ALPN offer = %v, want none", tr.TLSClientConfig.NextProtos)
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tr.TLSClientConfig.RootCAs = pool
 
 	resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
 	if err != nil {

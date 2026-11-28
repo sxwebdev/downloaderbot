@@ -93,15 +93,23 @@ func New() *Client {
 	return &Client{transport: http1Transport(), baseURL: pageURL}
 }
 
-// http1Transport is the shared transport's settings with HTTP/2 turned off.
-// The site answers Go's HTTP/2 client with 403 on every page (measured from
-// the production pod) and serves HTTP/1.1 normally — lux's transport, without
-// HTTP/2, got the page for the same reason.
+// http1Transport is the shared transport's settings with HTTP/2 and ALPN off.
+// Measured from the production pod, the site answers 403 to Go's HTTP/2
+// client and also to an HTTP/1.1 client whose TLS hello offers ALPN, while a
+// hello without ALPN gets the page — it filters on the TLS fingerprint. lux's
+// transport, which offered no ALPN, got the page for the same reason.
 func http1Transport() *http.Transport {
 	tr := util.DefaultTransport().Clone()
 	tr.ForceAttemptHTTP2 = false
 	// A non-nil empty map is how net/http is told not to negotiate h2.
 	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	// Clone first sets up HTTP/2 on the shared transport and copies its TLS
+	// config with "h2" in the ALPN offer (the server then answered in HTTP/2
+	// and every request ended in EOF). Offer no ALPN at all.
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.NextProtos = nil
 	return tr
 }
 
