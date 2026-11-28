@@ -142,15 +142,6 @@ func (s *handler) OnText(tgCtx telebot.Context) error {
 
 	l.Infof("request from user: %s", tgCtx.Message().Text)
 
-	limCtx, limCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer limCancel()
-
-	// check limits
-	if err := s.checkLimit(limCtx, tgCtx.Chat().ID); err != nil {
-		l.Infof("user reached limits")
-		return replyError(tgCtx, "you have reached your request limits. come back later")
-	}
-
 	links := util.ExtractLinksFromString(tgCtx.Message().Text)
 
 	// Send proper error if text has no link inside
@@ -164,7 +155,35 @@ func (s *handler) OnText(tgCtx telebot.Context) error {
 
 	link := links[0]
 
-	stats, err := s.processLink(tgCtx, link)
+	// Resolve the link before charging the rate limit: a disabled provider or
+	// an unknown site is an answer, not a failure, and costs no request.
+	linkInfo, err := s.parserService.GetLinkInfo(context.Background(), link)
+	if err != nil {
+		if tgCtx.Chat().Type != telebot.ChatPrivate {
+			return nil
+		}
+		if msg, ok := linkRejection(err); ok {
+			l.Infof("link rejected: %s: %v", link, err)
+			if _, err := s.bot.Reply(tgCtx.Message(), "⚠️ "+msg); err != nil {
+				return fmt.Errorf("couldn't reply the link rejection, chat_id %d: %w", tgCtx.Chat().ID, err)
+			}
+			return nil
+		}
+		err = fmt.Errorf("get link info error: %w", err)
+		logResult(l, link, start, processStats{}, err)
+		return replyError(tgCtx, err.Error())
+	}
+
+	limCtx, limCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer limCancel()
+
+	// check limits
+	if err := s.checkLimit(limCtx, tgCtx.Chat().ID); err != nil {
+		l.Infof("user reached limits")
+		return replyError(tgCtx, "you have reached your request limits. come back later")
+	}
+
+	stats, err := s.processLink(tgCtx, linkInfo)
 	if err != nil {
 		if tgCtx.Chat().Type != telebot.ChatPrivate {
 			return nil
@@ -187,12 +206,6 @@ func (s *handler) OnQuery(c telebot.Context) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
 	defer cancel()
 
-	// check limits
-	if err := s.checkLimit(ctx, c.Query().Sender.ID); err != nil {
-		l.Infof("user reached limits")
-		return nil
-	}
-
 	links := util.ExtractLinksFromString(c.Query().Text)
 
 	// Inline queries fire on every keystroke, so only act on a complete link.
@@ -204,10 +217,21 @@ func (s *handler) OnQuery(c telebot.Context) error {
 
 	l.Infof("request from user: %s", link)
 
+	// Resolved before the rate limit, like in chat: a rejection costs nothing.
 	linkInfo, err := s.parserService.GetLinkInfo(ctx, link)
 	if err != nil {
+		if msg, ok := linkRejection(err); ok {
+			l.Infof("link rejected: %s: %v", link, err)
+			return answerInlineArticle(c, "Not available", msg)
+		}
 		l.Warnf("get link info error: %s", err)
 		return answerInlineError(c, "Couldn't process this link")
+	}
+
+	// check limits
+	if err := s.checkLimit(ctx, c.Query().Sender.ID); err != nil {
+		l.Infof("user reached limits")
+		return nil
 	}
 
 	// YouTube inline queries are not supported due to large file sizes
@@ -301,16 +325,9 @@ func (s *handler) inlineResultFor(ctx context.Context, item *models.MediaItem, i
 
 // Gets list of links from user message text
 // and processes each one of them one by one.
-func (s *handler) processLink(tgCtx telebot.Context, link string) (processStats, error) {
-	var stats processStats
-
+func (s *handler) processLink(tgCtx telebot.Context, linkInfo parser.GetLinkInfoResponse) (processStats, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute*5)
 	defer cancel()
-
-	linkInfo, err := s.parserService.GetLinkInfo(ctx, link)
-	if err != nil {
-		return stats, fmt.Errorf("get link info error: %w", err)
-	}
 
 	observeActiveUser(tgCtx)
 
@@ -387,6 +404,18 @@ func (s *handler) fetchMedia(ctx context.Context, linkInfo parser.GetLinkInfoRes
 
 func (s *handler) checkLimit(ctx context.Context, chatID int64) error {
 	return s.lim.Allow(ctx, strconv.Itoa(int(chatID)))
+}
+
+// linkRejection returns the message for a link the bot declines on purpose: a
+// supported provider that is not enabled, or a site no extractor handles.
+func linkRejection(err error) (string, bool) {
+	if pd, ok := errors.AsType[*parser.ProviderDisabledError](err); ok {
+		return pd.Error(), true
+	}
+	if errors.Is(err, parser.ErrUnsupportedLink) {
+		return parser.ErrUnsupportedLink.Error(), true
+	}
+	return "", false
 }
 
 func replyError(c telebot.Context, text string) error {
@@ -595,8 +624,14 @@ func inlineThumbURL(item *models.MediaItem, directURL string) string {
 // with a single article describing the error; a short cache time keeps a later
 // retry from being blocked.
 func answerInlineError(c telebot.Context, message string) error {
+	return answerInlineArticle(c, "Error", message)
+}
+
+// answerInlineArticle answers the inline query with a single article carrying
+// title and message.
+func answerInlineArticle(c telebot.Context, title, message string) error {
 	result := &telebot.ArticleResult{
-		Title:       "Error",
+		Title:       title,
 		Description: message,
 	}
 	result.SetContent(&telebot.InputTextMessageContent{

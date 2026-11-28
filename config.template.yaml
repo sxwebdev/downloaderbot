@@ -29,7 +29,7 @@ ops:
     port: "10000"
     write_timeout: 60
 grpc:
-  enabled: true
+  enabled: false
   addr: :9000
   network: tcp
   reflect_enabled: false
@@ -37,3 +37,4 @@ grpc:
   logger_enabled: false
   recovery_enabled: false
 telegram_bot_api_token: ""
+enabled_providers: []

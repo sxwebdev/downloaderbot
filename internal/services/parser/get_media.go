@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -15,6 +16,25 @@ import (
 	_ "github.com/sxwebdev/downloaderbot/pkg/extractor/lux"
 	_ "github.com/sxwebdev/downloaderbot/pkg/extractor/youtube"
 )
+
+var (
+	// ErrUnsupportedLink is returned for a link no extractor handles.
+	ErrUnsupportedLink = errors.New("this link is not supported")
+	// ErrProviderDisabled is matched by a *ProviderDisabledError.
+	ErrProviderDisabled = errors.New("provider is disabled")
+)
+
+// ProviderDisabledError is returned for a link of a supported provider that is
+// not in the config's enabled_providers.
+type ProviderDisabledError struct {
+	Provider models.MediaSource
+}
+
+func (e *ProviderDisabledError) Error() string {
+	return fmt.Sprintf("provider %s is disabled", e.Provider)
+}
+
+func (e *ProviderDisabledError) Is(target error) bool { return target == ErrProviderDisabled }
 
 type GetLinkInfoResponse struct {
 	RequestLink string
@@ -38,16 +58,19 @@ func (s *Service) GetLinkInfo(ctx context.Context, link string) (GetLinkInfoResp
 		return GetLinkInfoResponse{}, fmt.Errorf("failed to parse link %s: %w", link, err)
 	}
 
-	// Get extractor from registry
-	registry := extractor.GetRegistry()
-	ext, err := registry.GetByURL(link)
+	ext, err := s.registry.GetByURL(link)
 	if err != nil {
-		return GetLinkInfoResponse{}, fmt.Errorf("unsupported source: %w", err)
+		return GetLinkInfoResponse{}, fmt.Errorf("%w: %w", ErrUnsupportedLink, err)
+	}
+
+	source := models.MediaSource(ext.Name())
+	if !s.enabled[source] {
+		return GetLinkInfoResponse{}, &ProviderDisabledError{Provider: source}
 	}
 
 	return GetLinkInfoResponse{
 		RequestLink: link,
-		MediaSource: models.MediaSource(ext.Name()),
+		MediaSource: source,
 		Url:         uri,
 		Extractor:   ext,
 	}, nil

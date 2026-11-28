@@ -55,7 +55,17 @@ requested post`.
 `internal/config.Load` (via `sxwebdev/xconfig`) merges, in order: `config.yaml`, `.env`, then
 `DOWNLOADERBOT_*` environment variables. Unknown fields are rejected
 (`WithDisallowUnknownFields`) and the struct is validated. Only
-`DOWNLOADERBOT_TELEGRAM_BOT_API_TOKEN` is required. `BROWSER_BIN` (read directly by
+`DOWNLOADERBOT_TELEGRAM_BOT_API_TOKEN` is required. `enabled_providers`
+(`DOWNLOADERBOT_ENABLED_PROVIDERS`, comma-separated) lists the extractor names the bot serves and is
+**empty by default — every provider off**; `parser.New` rejects an unknown name at start, and
+`GetLinkInfo` answers a registered-but-disabled source with `*parser.ProviderDisabledError` and an
+unknown host with `parser.ErrUnsupportedLink` (plain replies in chat/inline, `FailedPrecondition` /
+`InvalidArgument` over gRPC). xconfig also parses command-line flags, so a test calling
+`config.Load` must hide `go test`'s own from `os.Args`. The gRPC API is **off by default**
+(`grpc.enabled` / `DOWNLOADERBOT_GRPC_ENABLED`): `config.GrpcConfig` mirrors mx's
+`grpc_transport.Config` with `Enabled` defaulting to false, because mx's `default:"true"` tag
+can't be overridden from `SetDefaults` (xconfig applies tag defaults afterwards to every zero
+value, and false is zero). `BROWSER_BIN` (read directly by
 `pkg/browser`, not through the config struct) points go-rod at a system Chromium — required in
 the Alpine image, which sets it to `/usr/bin/chromium-browser`.
 

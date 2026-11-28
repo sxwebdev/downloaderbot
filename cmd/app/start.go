@@ -51,7 +51,15 @@ func startCMD(l logger.ExtendedLogger) *cli.Command {
 			}
 
 			// services
-			parserService := parser.New(l, conf)
+			parserService, err := parser.New(l, conf)
+			if err != nil {
+				return fmt.Errorf("failed to init parser: %w", err)
+			}
+			if len(conf.EnabledProviders) == 0 {
+				l.Warnf("enabled_providers is empty: every provider is disabled and every link will be rejected")
+			} else {
+				l.Infof("enabled providers: %v", conf.EnabledProviders)
+			}
 			telegramService := telegram.New(l, conf, parserService, lm)
 			// grpc servers
 			botGrpcServer := api.NewBotGrpcServer(parserService)
@@ -59,7 +67,7 @@ func startCMD(l logger.ExtendedLogger) *cli.Command {
 			// grpc instance
 			grpcServer := grpc_transport.NewServer(
 				grpc_transport.WithLogger(l),
-				grpc_transport.WithConfig(conf.Grpc),
+				grpc_transport.WithConfig(conf.Grpc.Transport()),
 				grpc_transport.WithServices(botGrpcServer),
 			)
 

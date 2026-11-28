@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sxwebdev/downloaderbot/internal/media"
 	"github.com/sxwebdev/downloaderbot/internal/services/parser"
 	"github.com/sxwebdev/downloaderbot/pb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type grpcServer struct {
@@ -33,6 +36,12 @@ func (s *grpcServer) GetMedia(ctx context.Context, req *pb.GetMediaRequest) (*pb
 	// get link info
 	linkInfo, err := s.parserService.GetLinkInfo(ctx, req.GetUrl())
 	if err != nil {
+		switch {
+		case errors.Is(err, parser.ErrProviderDisabled):
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		case errors.Is(err, parser.ErrUnsupportedLink):
+			return nil, status.Error(codes.InvalidArgument, parser.ErrUnsupportedLink.Error())
+		}
 		return nil, fmt.Errorf("get link info error: %w", err)
 	}
 

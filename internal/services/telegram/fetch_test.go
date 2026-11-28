@@ -51,7 +51,11 @@ func TestFetchMedia(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ext := &countingExtractor{errs: tc.errs}
-			h := &handler{parserService: parser.New(nil, nil)}
+			ps, perr := parser.New(nil, nil)
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			h := &handler{parserService: ps}
 
 			_, stats, err := h.fetchMedia(t.Context(), parser.GetLinkInfoResponse{Extractor: ext, MediaSource: "fake"}, 3, 0)
 

@@ -12,6 +12,27 @@ Environment variables are [available here](ENVS.md)
 DOWNLOADERBOT_TELEGRAM_BOT_API_TOKEN= # your telegram bot api token
 ```
 
+### Providers
+
+Every provider is **disabled by default**. List the ones to serve (names as the extractors
+register them: `instagram`, `tiktok`, `twitter`, `youtube`, `pornhub`, `facebook`, ...):
+
+```bash
+DOWNLOADERBOT_ENABLED_PROVIDERS=instagram,tiktok,twitter
+```
+
+or in `config.yaml`:
+
+```yaml
+enabled_providers:
+  - instagram
+  - tiktok
+  - twitter
+```
+
+A link of a supported but disabled provider is answered with "provider <name> is disabled", a
+link no extractor handles with "this link is not supported". An unknown name stops the start.
+
 ## Known limitations
 
 - **Inline results are capped at 20MB, not 50MB.** An inline result can only
@@ -35,6 +56,8 @@ DOWNLOADERBOT_TELEGRAM_BOT_API_TOKEN= # your telegram bot api token
   server's country, age-restricted (TikTok shows them only to signed-in users),
   ads without a playable file, deleted. The bot answers these at once with the
   reason instead of retrying.
+- **The gRPC API is off by default.** Enable it with `DOWNLOADERBOT_GRPC_ENABLED=true`
+  (or `grpc.enabled: true`).
 - **The gRPC API returns media URLs, not bytes.** For TikTok the returned URL
   needs the same cookies/referer headers to download, which the API does not
   currently expose, so API clients cannot fetch TikTok videos directly yet.
