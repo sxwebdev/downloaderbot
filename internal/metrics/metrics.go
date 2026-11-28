@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sxwebdev/downloaderbot/internal/models"
 )
 
 const (
@@ -22,7 +24,10 @@ const (
 	ReasonIncomplete = "incomplete"
 	ReasonSizeLimit  = "size_limit"
 	ReasonTelegram   = "telegram"
-	ReasonOther      = "other"
+	// ReasonUnavailable: the source answered that it will not hand out the
+	// media (deleted, region-locked, age-restricted) — not a bot failure.
+	ReasonUnavailable = "unavailable"
+	ReasonOther       = "other"
 )
 
 var (
@@ -92,12 +97,17 @@ var (
 		Name: "instagram_fetches_total",
 		Help: "Instagram post page fetches by method (plain HTTP first, headless browser as fallback).",
 	}, []string{"method", "outcome", "reason"})
+
+	TikTokFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "tiktok_fetches_total",
+		Help: "TikTok post page fetches by method (plain HTTP first, headless browser as fallback).",
+	}, []string{"method", "outcome", "reason"})
 )
 
-// Instagram fetch methods.
+// Page fetch methods of the Instagram and TikTok extractors.
 const (
-	InstagramMethodHTTP    = "http"
-	InstagramMethodBrowser = "browser"
+	FetchMethodHTTP    = "http"
+	FetchMethodBrowser = "browser"
 )
 
 func init() {
@@ -115,6 +125,7 @@ func init() {
 		MediaDownloadCompletedBytes,
 		TelegramDeliveries,
 		InstagramFetches,
+		TikTokFetches,
 		processActiveUsers,
 	)
 }
@@ -124,6 +135,13 @@ func init() {
 func ObserveInstagramFetch(method string, err error) {
 	outcome, reason := outcomeAndReason(err, ReasonOther)
 	InstagramFetches.WithLabelValues(method, outcome, reason).Inc()
+}
+
+// ObserveTikTokFetch records one TikTok page fetch. A rising browser count
+// means TikTok stopped serving the post data to plain HTTP requests.
+func ObserveTikTokFetch(method string, err error) {
+	outcome, reason := outcomeAndReason(err, ReasonOther)
+	TikTokFetches.WithLabelValues(method, outcome, reason).Inc()
 }
 
 // ObserveExtractionAttempt records one extractor call. Calls made by retries
@@ -238,6 +256,8 @@ func outcomeAndReason(err error, fallbackReason string) (string, string) {
 		return OutcomeFailure, ReasonTimeout
 	case errors.Is(err, context.Canceled):
 		return OutcomeFailure, ReasonCanceled
+	case errors.Is(err, models.ErrMediaUnavailable):
+		return OutcomeFailure, ReasonUnavailable
 	default:
 		return OutcomeFailure, normalizeReason(fallbackReason)
 	}
@@ -260,6 +280,7 @@ func normalizeReason(reason string) string {
 		ReasonIncomplete,
 		ReasonSizeLimit,
 		ReasonTelegram,
+		ReasonUnavailable,
 		ReasonOther:
 		return reason
 	default:

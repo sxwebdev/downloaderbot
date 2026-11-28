@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime/debug"
@@ -335,6 +336,10 @@ func (s *handler) fetchMedia(ctx context.Context, linkInfo parser.GetLinkInfoRes
 	var stats processStats
 	var data *models.Media
 
+	// A source's "unavailable" answer (deleted, region-locked, age-restricted)
+	// is final: it ends the retry loop and becomes the result.
+	var final error
+
 	fetchStart := time.Now()
 	err := retry.New(
 		retry.WithContext(ctx),
@@ -346,6 +351,10 @@ func (s *handler) fetchMedia(ctx context.Context, linkInfo parser.GetLinkInfoRes
 
 		var err error
 		data, err = s.parserService.GetMedia(ctx, linkInfo)
+		if errors.Is(err, models.ErrMediaUnavailable) {
+			final = err
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -361,6 +370,9 @@ func (s *handler) fetchMedia(ctx context.Context, linkInfo parser.GetLinkInfoRes
 
 		return nil
 	})
+	if final != nil {
+		err = final
+	}
 	stats.FetchDuration = time.Since(fetchStart)
 	metrics.ObserveExtractionRequest(string(linkInfo.MediaSource), err)
 	if err != nil {

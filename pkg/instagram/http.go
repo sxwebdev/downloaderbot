@@ -103,7 +103,7 @@ func NewFallbackFetcher(primary, fallback Fetcher) *FallbackFetcher {
 // GetPost implements Fetcher.
 func (f *FallbackFetcher) GetPost(ctx context.Context, code string) (*models.Media, error) {
 	media, err := f.primary.GetPost(ctx, code)
-	metrics.ObserveInstagramFetch(metrics.InstagramMethodHTTP, err)
+	metrics.ObserveInstagramFetch(metrics.FetchMethodHTTP, err)
 	if err == nil {
 		return media, nil
 	}
@@ -113,7 +113,7 @@ func (f *FallbackFetcher) GetPost(ctx context.Context, code string) (*models.Med
 	}
 
 	media, fbErr := f.fallback.GetPost(ctx, code)
-	metrics.ObserveInstagramFetch(metrics.InstagramMethodBrowser, fbErr)
+	metrics.ObserveInstagramFetch(metrics.FetchMethodBrowser, fbErr)
 	if fbErr != nil {
 		// Wrap the browser error: it is the final word, and its timeout/cancel
 		// cause is what the extraction metrics classify.

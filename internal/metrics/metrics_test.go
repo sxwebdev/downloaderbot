@@ -3,6 +3,7 @@ package metrics_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	appmetrics "github.com/sxwebdev/downloaderbot/internal/metrics"
+	"github.com/sxwebdev/downloaderbot/internal/models"
 )
 
 func TestTrackDownloadComplete(t *testing.T) {
@@ -178,6 +180,27 @@ func TestExtractionAndDeliveryOutcomes(t *testing.T) {
 		assertCounterDelta(t, appmetrics.ExtractErrors.WithLabelValues(
 			source, appmetrics.ReasonCanceled,
 		), compatBefore, 1)
+	})
+
+	t.Run("unavailable media is its own reason", func(t *testing.T) {
+		const source = "test_extraction_unavailable"
+		before := counterValue(t, appmetrics.MediaExtractionRequests.WithLabelValues(
+			source, appmetrics.OutcomeFailure, appmetrics.ReasonUnavailable,
+		))
+		fetchBefore := counterValue(t, appmetrics.TikTokFetches.WithLabelValues(
+			appmetrics.FetchMethodHTTP, appmetrics.OutcomeFailure, appmetrics.ReasonUnavailable,
+		))
+
+		err := fmt.Errorf("get media: %w", models.ErrMediaUnavailable)
+		appmetrics.ObserveExtractionRequest(source, err)
+		appmetrics.ObserveTikTokFetch(appmetrics.FetchMethodHTTP, err)
+
+		assertCounterDelta(t, appmetrics.MediaExtractionRequests.WithLabelValues(
+			source, appmetrics.OutcomeFailure, appmetrics.ReasonUnavailable,
+		), before, 1)
+		assertCounterDelta(t, appmetrics.TikTokFetches.WithLabelValues(
+			appmetrics.FetchMethodHTTP, appmetrics.OutcomeFailure, appmetrics.ReasonUnavailable,
+		), fetchBefore, 1)
 	})
 
 	t.Run("delivery failure keeps compatibility counter", func(t *testing.T) {
